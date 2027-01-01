@@ -25,6 +25,7 @@ void AutoSetup::begin(const ScopeRequest &request,unsigned channel,uint32_t now,
     trial_.trigger.mode=TriggerMode::Auto;
     if (trial_.trigger.qualified()) trial_.trigger.edge=Edge::Rising; // Use the default slope when switching to edge triggering.
     trial_.trigger.type=TriggerType::Edge;
+    trial_.trigger.holdoffUs=0; // Made for the signal before.
     trial_.trigger.channel=Channel(channel_); trial_.trigger.level=0;
     // Start independently of a previous20s/div or10ns/div window.
     // Trials keep the record budget: DataAccess captures them into its own trial area at a fixed
@@ -68,7 +69,18 @@ bool AutoSetup::observe(const FrameView &frame,uint32_t now,const CounterSnapsho
     }
     sequence_=metadata.sequence; hasSequence_=true;
     SignalSummary summaries[2]; uint8_t usable=0;
-    if (vertical(frame,summaries,usable)) { timing_=false; return changed(now); }
+    if (vertical(frame,summaries,usable)) {
+        // Successive short surveys can see different parts of a slow wave. In that case the
+        // range or offset may change on every trial, starving timing() of a settled record.
+        // After the initial gain adjustment, give a partial cycle a longer survey as well.
+        const auto &s=summaries[channel_];
+        if (attempts_>=3 && !provisional_ && trial_.timebaseNs==SurveyTimebaseNs &&
+            (usable&(1U<<channel_)) && s.maximum-s.minimum>=4 &&
+            periodicity(frame,Channel(channel_),{s.minimum,s.maximum,true}).edges<2)
+            trial_.timebaseNs*=10;
+        timing_=false;
+        return changed(now);
+    }
     if (!active()) return false;
     if (!usable) { state_=State::NoSignal; return false; }
     // The level and the edge bands come from the bulk of the codes: one spike must not lift the

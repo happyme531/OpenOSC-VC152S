@@ -7,7 +7,7 @@
 namespace openosc::scope {
 struct FrontendSettings {
     unsigned range[2] = {5, 5};
-    int position[2] = {80, 80};
+    int16_t position[2] = {80, 80}; // 0..160, as in ChannelMetadata. Keeps ScopeRequest within its ITCM budget.
     Coupling coupling[2] = {Coupling::Dc, Coupling::Dc};
     bool enabled[2] = {true, true};
     // Interleave of CH1 (ZT706S factory, ZT703S selectable; CH1 alone through both ADCs, InterleavedWords):
@@ -49,7 +49,10 @@ public:
     explicit AnalogFrontend(const calibration::ScopeCalibration &calibration) : calibration_(calibration) {}
     bool scope(const FrontendSettings &settings, int16_t triggerLevel, Channel source);
     void scopeMeterPower(bool enabled); // Change only the meter's supply while using the scope path.
-    void multimeter(uint16_t generatorBits = 0); // generator::controlBits kept in the DMM word.
+#if OPENOSC_BOARD == 706
+    void generatorPower(bool enabled);
+#endif
+    void multimeter();
     void multimeterOff(); // The DMM chip unpowered, as on MODE to the scope.
     static bool rangeForMillivolts(uint32_t value, unsigned &index) { return VoltageRanges::index(value, index); }
     static uint32_t millivoltsForRange(unsigned index) { return VoltageRanges::millivolts(index); }
@@ -73,13 +76,14 @@ public:
 private:
     Channel previousSource_ = Channel::Ch1;
     void initialize();
+    void applyWord(uint16_t word);
     const calibration::ScopeCalibration &calibration_;
     uint32_t generation_ = 0; // Of the compares applied: another one is a change of the analog path.
     bool initialized_ = false;
     bool referenceReady_ = false;
     bool scopeActive_ = false, settling_ = false, forced_ = false;
     bool scopeMeterPowered_ = false;
-    uint16_t scopeWord_ = 0;
+    uint16_t controlWord_ = 0;
     uint32_t changedAt_ = 0, applies_ = 0;
     FrontendSettings previous_;
     int16_t previousLevel_=0;

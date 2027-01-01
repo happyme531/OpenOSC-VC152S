@@ -22,6 +22,10 @@ bool sameCh1Range(const ScopeRequest &a, const ScopeRequest &b) {
            a.frontend.position[0] == b.frontend.position[0] &&
            a.frontend.coupling[0] == b.frontend.coupling[0];
 }
+bool sameButTrigger(const ScopeRequest &a, ScopeRequest b) {
+    b.trigger = a.trigger;
+    return a.same(b);
+}
 }
 bool DataAccess::validateScope(const ScopeRequest &r) const {
     if (r.timebaseNs < 10 || r.timebaseNs > 20000000000ULL || !scope::RecordBudget::valid(r.recordPoints) ||
@@ -40,7 +44,11 @@ bool DataAccess::configureScope(const ScopeRequest &r) {
     return configureScopeCore(r);
 }
 bool DataAccess::stageScope(const ScopeRequest &r) {
+#if defined(OPENOSC_LITE)
+    if (!scopeHeld_ || zeroBusy() || !validateScope(r)) return false;
+#else
     if (!scopeHeld_ || zeroBusy() || recorder_.busy() || !validateScope(r)) return false;
+#endif
     const auto previous = request_;
     request_ = r;
     // configuration_ becomes the plan of the next RUN; the held frame keeps its own metadata.
@@ -51,10 +59,10 @@ bool DataAccess::stageScope(const ScopeRequest &r) {
 }
 bool DataAccess::retainsShown(const ScopeRequest &next) const {
     using Arena = scope::AcquisitionArena;
-    auto trigger = next; trigger.trigger = request_.trigger; // Everything but the trigger stays.
-    return next.trigger.mode != scope::TriggerMode::Auto && request_.trigger.mode != scope::TriggerMode::Single &&
-           trigger.same(request_) && !request_.rolling() && !internalCapture() && store_.hasFrame() &&
-           !store_.busy() && (store_.region() & Arena::Slots) && Arena::slots(recordBufferBudget(), recordGeometry()) == 2;
+    const uint8_t region = store_.region();
+    return next.trigger.mode != scope::TriggerMode::Auto && !internalCapture() && store_.hasFrame() &&
+           !store_.busy() && (region == Arena::SlotA || region == Arena::SlotB) &&
+           Arena::slots(recordBufferBudget(next), recordGeometry(next)) == 2;
 }
 bool DataAccess::configureScopeCore(const ScopeRequest &r,bool force,bool preserveRecord) {
     // The same request under other offsets (a hardware zero, a calibration trial) is a change too.
@@ -62,18 +70,22 @@ bool DataAccess::configureScopeCore(const ScopeRequest &r,bool force,bool preser
         usbtrace::mark(usbtrace::Tag::ConfigBegin, 1); return true;
     }
     usbtrace::mark(usbtrace::Tag::ConfigBegin, 0);
+#if defined(OPENOSC_LITE)
+    if (scopeHeld_) return false; // A busy owner refuses the change; capture stays healthy.
+#else
     if (scopeHeld_ || recorder_.busy()) return false; // A busy owner refuses the change; capture stays healthy.
+#endif
     if (!validateScope(r)) {
         status_ = DataStatus::InvalidArgument;
         return false;
     }
     const bool retain = !force && !preserveRecord && retainsShown(r);
     if (!stopCapture(false)) { status_ = DataStatus::Busy; return false; }
-    if (!preserveRecord && !retain) {
-        // A host can keep its last record for ten seconds. Only interrupt that
-        // snapshot if the new plan actually needs to discard the record.
-        if (store_.readers()) frameHosts_.releaseWaveforms();
-        if (!store_.cancel()) { status_ = DataStatus::Busy; return false; }
+    if (!preserveRecord) {
+        // A host can keep its last record for ten seconds, and a new one is published only after that.
+        // A change of the trigger alone lets it finish that snapshot if the record stays.
+        if (store_.readers() && !(retain && sameButTrigger(request_, r))) frameHosts_.releaseWaveforms();
+        if (!retain && !store_.cancel()) { status_ = DataStatus::Busy; return false; }
     }
     // An admitted change ends a running interleave offset measurement here (its records would mix
     // conditions); the new capture takes the profile in force. An identical restart (the measurement's
@@ -205,7 +217,11 @@ bool DataAccess::selectInterleave(scope::InterleaveMode mode) {
     if (mode > Mode::Auto) return false;
     if (!board::Current::Features.interleaveControl()) return mode == Mode::Off;
     if (mode == interleaveMode_) return true;
+#if defined(OPENOSC_LITE)
+    if (zeroBusy() || internalCapture()) return false;
+#else
     if (zeroBusy() || internalCapture() || recorder_.busy()) return false;
+#endif
     if (!scopeHeld_) revokeBackground();
     const auto previous = interleaveMode_;
     const bool previousHeadroom = interleaveHeadroom_;
@@ -242,7 +258,11 @@ bool DataAccess::interleaveCalibrated() const {
 DataStatus DataAccess::beginInterleaveOffset(uint32_t now) {
     if (!board::Current::Features.interleaveControl()) return DataStatus::Unsupported;
     if (!calibration_.valid()) return DataStatus::Uncalibrated; // The saved offset needs a factory CRC.
+#if defined(OPENOSC_LITE)
+    if (interleaveMeasure_.active() || zeroBusy() || zeroBlocked_ || internalCapture() ||
+#else
     if (interleaveMeasure_.active() || zeroBusy() || zeroBlocked_ || internalCapture() || recorder_.busy() ||
+#endif
         scopeHeld_ || holdPending_ || !active_ || stopping_ || !scopeEnabled()) return DataStatus::Busy;
     const uint32_t timerHz = TimerClock::apb1();
     // The single ZT706S offset is measured at the factory interleave clock.
@@ -267,7 +287,11 @@ void DataAccess::endInterleaveOffset(calibration::InterleaveOffsetMeasurement::R
 // The conditions it was begun under: not held, the same clock, the request still interleaving (the
 // choice, CH1 alone), Auto, Scope, and the front-end offsets (zero, PWM) it began under.
 bool DataAccess::interleaveMeasureHolds(const ScopeRequest &r) const {
+#if defined(OPENOSC_LITE)
+    return active_ && !stopping_ && !scopeHeld_ && TimerClock::apb1() * RunMode::TimerDivider == interleaveMeasure_.coreHz() &&
+#else
     return active_ && !stopping_ && !scopeHeld_ && !recorder_.busy() && TimerClock::apb1() * RunMode::TimerDivider == interleaveMeasure_.coreHz() &&
+#endif
            interleaving(r) && !r.rolling() && r.trigger.mode == scope::TriggerMode::Auto && scopeEnabled() &&
            interleaveGeneration_ == scopeCalibration_.generation();
 }
@@ -350,7 +374,7 @@ void DataAccess::observeInterleave(const scope::FrameView &frame) {
     const bool known=part.valid() && summary.valid && summary.hasFrequency && summary.frequencyHz>0 && 2*summary.frequencyHz<rate;
     interleave_.observe(known,known ? uint32_t(summary.frequencyHz+.5) : 0);
 }
-scope::AcquisitionArena::Geometry DataAccess::recordGeometry() const {
+scope::AcquisitionArena::Geometry DataAccess::recordGeometry(const ScopeRequest &request) const {
     using Arena=scope::AcquisitionArena;
 #ifdef OPENOSC_GD32H737
     // The GD32 uses the same packed DMA layout at every rate.
@@ -358,19 +382,19 @@ scope::AcquisitionArena::Geometry DataAccess::recordGeometry() const {
 #else
     // STM32 uses compact or split rings above half the full rate to keep
     // capture DMA in AHB. At lower rates 64K dual-channel stays balanced.
-    const uint32_t budget = recordBufferBudget();
-    if (interleaving(request_)) return Arena::interleavedGeometry(budget);
-    if (request_.trigger.videoSearchMs()) return Arena::Geometry::Standard;
-    const bool ch1=request_.frontend.enabled[0], ch2=request_.frontend.enabled[1];
+    const uint32_t budget = recordBufferBudget(request);
+    if (interleaving(request)) return Arena::interleavedGeometry(budget);
+    if (request.trigger.videoSearchMs()) return Arena::Geometry::Standard;
+    const bool ch1=request.frontend.enabled[0], ch2=request.frontend.enabled[1];
     scope::CaptureBuffer standard;
     scope::SamplePlan plan;
-    if (!Arena::record(request_.recordPoints,ch1,ch2,0,standard) || Arena::fullRate(standard))
-        return Arena::geometry(request_.recordPoints,ch1,ch2,false);
+    if (!Arena::record(request.recordPoints,ch1,ch2,0,standard) || Arena::fullRate(standard))
+        return Arena::geometry(request.recordPoints,ch1,ch2,false);
     const uint32_t half=captureRateLimit()/2;
-    const bool fast=scope::SamplePlan::calculate(request_.timebaseNs, request_.depth(), 2 * half, standard.ringPoints(), plan,
-                                                scope::SamplePlan::FullSpeedHeadroom, 1, request_.windowPoints()) &&
+    const bool fast=scope::SamplePlan::calculate(request.timebaseNs, request.depth(), 2 * half, standard.ringPoints(), plan,
+                                                scope::SamplePlan::FullSpeedHeadroom, 1, request.windowPoints()) &&
                     plan.rate.value()>half;
-    return Arena::geometry(request_.recordPoints,ch1,ch2,fast);
+    return Arena::geometry(request.recordPoints,ch1,ch2,fast);
 #endif
 }
 #ifdef OPENOSC_INTERLEAVE_PROBE
@@ -385,7 +409,11 @@ uint32_t DataAccess::interleaveProbeBlockers() const {
 bool DataAccess::setInterleaveProbe(scope::ProbeMode mode) {
     if (!scope::InterleaveProbe::valid(uint32_t(mode))) return false;
     if (mode == probe_.mode()) return true;
+#if defined(OPENOSC_LITE)
+    if (scopeHeld_ || zeroBusy() || internalCapture()) return false;
+#else
     if (scopeHeld_ || zeroBusy() || internalCapture() || recorder_.busy()) return false;
+#endif
     const auto previous = probe_.mode();
     probe_.set(mode);
     if (configureScopeCore(request_, true)) return true;
@@ -494,8 +522,9 @@ bool DataAccess::companionWindow(bool stopping, bool starved) {
     if (!fastTransfers(metadata.samplesPerSecond.value(), scope::pointsPerWord(metadata.layout))) return true;
     // A starved module gets a turn from a capture whose gate is armed, waiting for an edge: Normal and
     // Single indefinitely, Auto until its timeout (GitHub #301, #321). The capture re-arms afterwards.
-    // Auto keeps its wait. A pre-trigger fill, a triggered record and a force in flight complete first.
-    const bool waits = triggerWaiting_ || request_.trigger.mode == scope::TriggerMode::Auto;
+    // Auto keeps its wait. The trigger's holdoff is such a wait in every mode, and goes on over the turn.
+    // A pre-trigger fill, a triggered record and a force in flight complete first.
+    const bool waits = triggerWaiting_ || request_.trigger.mode == scope::TriggerMode::Auto || capture_.holdingOff();
     if (!starved || !waits || forcePending_ || forcedSequence_ || !capture_.pauseTriggerWait()) return false;
     releaseCaptureRegion();
     return true;
@@ -507,6 +536,13 @@ void DataAccess::releaseCaptureRegion() {
         arena_.release(captureRegion_);
         captureRegion_ = 0;
     }
+}
+bool DataAccess::holdoffKeepsShown() {
+    return !forcePending_ && store_.hasFrame() &&
+           capture_.holdoffMs(request_.trigger.holdoffUs) > recordMs() + request_.trigger.videoSearchMs() + HoldoffLeadMs;
+}
+double DataAccess::recordMs() const {
+    return configuration_.samplesPerSecond.valid() ? 1000.0 * configuration_.samples / configuration_.samplesPerSecond.value() : 0;
 }
 // Memory for the next capture. False with captureWaiting_ while the memory it needs still holds a
 // frame someone has not seen or is reading: the next poll tries again.
@@ -535,7 +571,7 @@ bool DataAccess::reserveCapture(bool rolling, scope::CaptureBuffer &buffer) {
         const auto geometry=recordGeometry(); // The same layout the plan was made for.
         const uint32_t budget=recordBufferBudget();
         if (!arena_.freeSlot(budget,slot,geometry) &&
-            (!giveUpShown(Arena::Slots | Arena::Roll) || !arena_.freeSlot(budget,slot,geometry))) {
+            (holdoffKeepsShown() || !giveUpShown(Arena::Slots | Arena::Roll) || !arena_.freeSlot(budget,slot,geometry))) {
             captureWaiting_=true; return false;
         }
         if (!Arena::record(budget,ch1,ch2,slot,buffer,geometry,interleaving(request_))) return false;
@@ -639,6 +675,11 @@ bool DataAccess::startCapture() {
                                        request_, 0, frontend.physicalRange(0));
         trigger = triggerForFrame(metadata);
     }
+    // The holdoff is for the records the user watches: a trial or a measurement would only run out of time.
+    if (internalCapture() || interleaveMeasure_.active()) trigger.holdoffUs = 0;
+#if OPENOSC_BOARD == 703
+    if (matchTimerHz_) trigger.holdoffUs = 0; // The interleave match's tones (interleaveMatchCalibrating).
+#endif
 #if OPENOSC_BOARD == 703
     if (!interleaveMatchProfiles_.empty() && frontend.interleave && !rolling) {
         scope::CaptureTiming timing;
@@ -728,6 +769,7 @@ void DataAccess::holdScopeCore(bool hold) {
     holdPending_ = false;
     if (!hold) captureFailed_ = false;
     triggerWaiting_ = !hold && request_.trigger.mode != scope::TriggerMode::Auto; acceptedTriggered_ = false;
+    const uint32_t holdoff = capture_.holdoffMs(request_.trigger.holdoffUs); // A capture running into HOLD waits it out.
     restartTriggerEvents();
     if (!hold) {
         heldFrame_.release();
@@ -740,9 +782,8 @@ void DataAccess::holdScopeCore(bool hold) {
     const bool capturing = captureRegion_ && capture_.state() == scope::FrameMailbox::State::Capturing;
     const bool retrying = (captureFailed_ || captureRestartOwed_) && !staged_ && !request_.rolling() && capture_.state() == scope::FrameMailbox::State::Idle;
     if (!heldFrame_.valid() && !rollingActive_ && (capturing || retrying)) {
-        const double record = configuration_.samplesPerSecond.valid() ? 1000.0 * configuration_.samples / configuration_.samplesPerSecond.value() : 0;
         holdPending_ = true;
-        holdDeadline_ = Board::milliseconds() + uint32_t(std::min<double>(HoldWaitMs, record + 250));
+        holdDeadline_ = Board::milliseconds() + uint32_t(std::min<double>(HoldWaitMs, recordMs() + holdoff + 250));
         return;
     }
     stopCapture(false);

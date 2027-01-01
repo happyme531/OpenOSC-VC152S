@@ -8,11 +8,11 @@ namespace openosc::ui {
 // the path actually taken, so a row that leads to another branch's page (Files & USB > Storage) returns
 // where it was chosen.
 enum class SettingsPage : uint8_t {
-    Root, Display, StatusBar, Appearance, Theme, KeysAndTips, ScopeKeys, Tooltips, KeyGuide, Files, Usb, ClearFiles,
+    Root, Display, StatusBar, Appearance, KeysAndTips, ScopeKeys, Tooltips, KeyGuide, Files, Usb, ClearFiles,
     Device, About, Storage, Memory, Performance, Power, PowerGenerator, BatteryCorrection, Calibration, Gain, Interleave, Count
 };
 enum class SettingsAction : uint8_t {
-    None, Close, Back, Brightness, ReloadPreferences, ReloadTheme, BuiltinTheme, About, Storage, Recovery, UsbRemote,
+    None, Close, Back, Brightness, ReloadPreferences, Themes, About, Storage, Recovery, UsbRemote,
     RunProfile, Restart, BacklightTimeout, BacklightIdleLevel, PowerOffTimeout, RestoreSettings, Images, ClearImages,
     CalibrateZero,ReloadZero,FactoryZero,ShowFps,BatteryDisplay,BufferSize,CalibrateHardwareZero,
     GainChannel,GainRange,GainReference,GainReferenceStep,GainProbe,GainSpan,GainInForce,CalibrateGain,FactoryGain,
@@ -30,6 +30,7 @@ enum class SettingsAction : uint8_t {
     ScaleSteps, // Settings > Keys & tips > Scope shortcuts > V/div steps (GitHub #649): 1-2-5 or all.
     AutoOffset, // Settings > Display > Scope shortcuts > AUTO vertical offset (GitHub #348): Auto or Keep 0 V.
     GeneratorReference, // Settings > Device > Power > 1 kHz reference (GitHub #362): the automatic probe-compensation square.
+    GeneratorKeepPowered, // ZT706S external generator module.
     Language, // Settings > Language: the user interface's language (i18n), in each language's own name.
     AdjustmentPopups, // Settings > Display > Adjustment pop-ups (GitHub #395, #418): Off, DMM, Scope or Both.
     MeasureInterleave, // Scope calibration > Interleave offset > Start measurement (ZT706S, GitHub #405).
@@ -41,7 +42,8 @@ enum class SettingsAction : uint8_t {
     GuideF1, GuideF1Hold, GuideF2, GuideF2Hold, GuideF3, GuideF3Hold, GuideF4, GuideF4Hold, GuideMode, GuideModeHold,
     GuideMenu, GuideMenuHold, GuideHold, GuideHoldHold, GuideRel, GuideRelHold, GuideAuto, GuideAutoHold, GuideHoldMode,
     ClearCsvLogs, ClearSessions, ChannelMenuCycle,
-    BatteryColor // Settings > Display > Battery color (GitHub #502): Default or a named colour.
+    BatteryColor, // Settings > Display > Battery color (GitHub #502): Default or a named colour.
+    Plugins       // Settings > Plugins (docs/PLUGINS.md): the file in use, its settings and its result.
 };
 struct SettingsEntry {
     TextId name;

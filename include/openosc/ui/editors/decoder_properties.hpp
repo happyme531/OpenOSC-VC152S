@@ -12,7 +12,8 @@ namespace openosc::ui {
 // Thresholds: each line's threshold named by its role (RX, SDA, SCL, SCLK, data, RXD, CANH-CANL, CH1-CH2,
 // RO), the hysteresis (Auto: 10 % of each line's swing in the record; Manual: its width in mV, a row of
 // its own) and the minimum pulse; none for the DCF77 carrier's envelope. Protocol Off leaves the
-// decoder; Live (no accepted snapshot) is listed and refused with its reason.
+// decoder; Live (no accepted snapshot) is listed and refused with its reason. A running plugin that decodes
+// (PluginSource) is listed last, by its name: its parameters are on its own card, so only View and Save CSV stay.
 // Numbers: rates step through the standard ones with Up/Down and by 1 % with Left/Right (the UART
 // and CRSF baud: to the neighbour of three significant digits or a standard rate, reversible on that
 // scale, an off-scale rate snaps to it); thresholds
@@ -50,6 +51,10 @@ public:
     // rate"); the controller runs it and applies a confirmed rate only on the next MENU. Copied.
     void baudHint(const char *state);
     const char *baudHint() const { return hint_; }
+    // The channels' probe types: a current probe's levels read in A (GitHub #324). Set by the controller.
+    void probes(const scope::ProbeKind (&kinds)[2]) { probes_[0] = kinds[0]; probes_[1] = kinds[1]; }
+    // The hysteresis (one width for every line) is in milliamperes: its channel is a current probe's.
+    bool amperes() const { return probes_[settings_.hysteresisChannel()] == scope::ProbeKind::Current; }
     unsigned index(Row row) const; // The row's index in this protocol's list (count() when it has none).
     Row row(unsigned index) const { return rows_[index < count_ ? index : 0]; }
     const char *title() const override;
@@ -58,7 +63,7 @@ public:
     PropertyKind kind(unsigned row) const override;
     TextId nameId(unsigned row) const override;
     void name(unsigned row, char *output, size_t capacity) const override;
-    static const char *protocolName(decoding::Protocol protocol); // The menus' and the keys' (Off localized).
+    static const char *protocolName(decoding::Protocol protocol); // The menus' and the keys' (Off localized, a plugin's own name).
     static const char *viewName(decoding::View view);
     void value(unsigned row, char *output, size_t capacity) const override;
     unsigned options(unsigned row) const override;
@@ -83,5 +88,6 @@ private:
     uint8_t linId_ = 0;              // The ID whose length the Length row edits (not saved).
     TextId refused_ = TextId::Count; // The last refused choice's reason (notice()), until the next choice.
     char result_[48] = "", hint_[48] = ""; // Set by the controller (decoderSummary) before the panel shows.
+    scope::ProbeKind probes_[2] = {scope::ProbeKind::Voltage, scope::ProbeKind::Voltage}; // So are these.
 };
 } // namespace openosc::ui

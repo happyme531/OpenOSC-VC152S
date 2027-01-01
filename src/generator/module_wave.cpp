@@ -184,6 +184,7 @@ uint16_t vc152sCode(Shape shape, uint64_t millihertz, uint16_t millivolts) {
     }
 }
 } // namespace
+#if !defined(OPENOSC_LITE)
 uint32_t ModuleWave::arbitraryDivisor(uint32_t rate) {
     if (!ModuleArbitraryLimits::rate(rate)) return 0;
     const uint64_t floor = ClockHz / rate, ceil = floor + 1;
@@ -207,6 +208,7 @@ bool ModuleWave::buildArbitrary(const uint16_t *codes, unsigned points, uint32_t
     frame = {};
     return false;
 }
+#endif
 bool ModuleWave::build(const Settings &settings, bool enabled, Frame &frame) {
     frame = {};
     const uint64_t millihertz = Frequency::millihertz(settings.frequencyHz);

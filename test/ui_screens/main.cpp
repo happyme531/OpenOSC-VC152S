@@ -6,9 +6,13 @@
 // not fit: ui::TextDiagnostics), no label clipped (one ending in an ellipsis is a name and allowed) or
 // outside its parent or the screen, no text shortened by its buffer (i18n::truncations).
 // argv[1]: the output directory (report.tsv; with --screenshots, <code>-<screen>.bmp).
+#include "channel_filters.hpp"
+#include "cursor_values.hpp"
 #include <cassert>
 #include "openosc/ui/components/recorder_view.hpp"
 #include "openosc/ui/editors/meter_qc_properties.hpp"
+#include "openosc/ui/format/qc_statistics_view.hpp"
+#include "openosc/decode/protocols/midi.hpp"
 #include "openosc/decode/protocols/types.hpp"
 #include "openosc/decode/result.hpp"
 #include "openosc/decode/table_history.hpp"
@@ -19,6 +23,7 @@
 #include "openosc/ui/application_view.hpp"
 #include "openosc/ui/components/menu_row.hpp"
 #include "openosc/ui/components/text_fit.hpp"
+#include "openosc/ui/components/tube_digits.hpp"
 #include "openosc/ui/editors/decoder_properties.hpp"
 #include "openosc/ui/editors/generator_editor.hpp"
 #include "openosc/ui/editors/meter_menu.hpp"
@@ -29,6 +34,10 @@
 #include "openosc/ui/editors/meter_voltage_warning_properties.hpp"
 #include "openosc/ui/editors/property_navigator.hpp"
 #include "openosc/ui/editors/trigger_editor.hpp"
+#include "openosc/ui/editors/theme_list.hpp"
+#include "openosc/ui/editors/scope_appearance_properties.hpp"
+#include "openosc/ui/editors/scope_editor.hpp"
+#include "openosc/ui/editors/cutoff_keypad.hpp"
 #include "openosc/ui/screens/meter_screen.hpp"
 #include "openosc/ui/scope/controls.hpp"
 #include "openosc/ui/scope/display_properties.hpp"
@@ -180,7 +189,7 @@ bool clearAboveKeys(lv_display_t *display) {
 }
 void begin(const char *name) {
     screen = name;
-    ui::TextDiagnostics::screen(name);
+    ui::TextDiagnostics::screen(screen.c_str()); // It keeps the pointer.
 }
 void shot(lv_display_t *display) {
     lv_obj_invalidate(lv_screen_active());
@@ -208,6 +217,114 @@ bool spectrumNote(ApplicationView &view, const char *expected) {
                ui::TextFit::width(expected, lv_obj_get_style_text_font(child, LV_PART_MAIN)) <= lv_obj_get_content_width(child);
     }
     return false;
+}
+// Channel > Filter's tags (Painter::filterTags): both channels, with and without Show filter details, a refusal,
+// AVG, Swap CH1/CH2, cursors, and the views that filter nothing. Leaves the filters on.
+bool channelFilterTags(ApplicationView &view, lv_display_t *display, const scope::FrameView &frame) {
+    auto &wave = view.waveform();
+    const auto &model = wave.model();
+    const Theme &theme = Theme::builtin();
+    const auto options = [&](plot::Mode mode, unsigned averaging, bool cursors = false, plot::Math math = plot::Math::Off) {
+        auto o = wave.options();
+        o.mode = mode; o.averaging = uint8_t(averaging); o.math = math;
+        o.cursors.time = o.cursors.voltage = cursors;
+        wave.configure(o);
+        wave.setFrame(frame);
+    };
+    const auto filter = [&](plot::FilterKind one, double hz1, plot::FilterKind two, double hz2, bool details) {
+        plot::ChannelFilters f;
+        f.channels[0].kind(one); f.channels[0].cutoffHz(hz1);
+        f.channels[1].kind(two); f.channels[1].cutoffHz(hz2);
+        f.details(details);
+        wave.filters(f);
+        wave.setFrame(frame);
+    };
+    // The tag row `row` from the plot's bottom: the pixels of `colour` in its first `width` columns.
+    const auto count = [&](unsigned row, uint32_t colour, int width) {
+        const auto area = wave.plotArea();
+        const uint16_t wanted = lv_color_to_u16(lv_color_hex(colour));
+        unsigned n = 0;
+        for (int y = area.y2 + 1 - 14 * int(row + 1); y <= area.y2 - 14 * int(row); ++y)
+            for (int x = area.x1 + 8; x < area.x1 + 8 + width; ++x) n += front[y * 320 + x] == wanted;
+        return n;
+    };
+    constexpr int Tag = 40; // Within the shortest tag.
+    constexpr unsigned Fill = 14 * Tag / 2; // Refused: more than half is the colour. Applied: glyphs only.
+    const auto draw = [&](const char *name) { begin(name); shot(display); };
+    const auto applied = [&](unsigned row, uint32_t colour) { const auto n = count(row, colour, Tag); return n > 5 && n < Fill; };
+    const auto refused = [&](unsigned row, uint32_t colour) { return count(row, colour, Tag) > Fill; };
+    const auto reason = [&](unsigned row, uint32_t colour) { return count(row, colour, 3 * Tag) > 3 * Fill; }; // Far wider than "CH1 RAW".
+    const auto check = [](bool ok, const char *what) { if (!ok) std::printf("Channel filter tags FAILED: %s, %s\n", language.c_str(), what); return ok; };
+    using K = plot::FilterKind;
+    using S = plot::FilterState;
+    bool ok = true;
+    options(plot::Mode::Time, 1);
+    for (const bool details : {true, false}) {
+        filter(K::LowPass, 5000, K::HighPass, 2000, details);
+        draw(details ? "scope-channel-filters" : "scope-channel-filters-short");
+        ok &= check(model.filterState(0) == S::Applied && model.filterState(1) == S::Applied, "both applied");
+        ok &= check(applied(1, theme.channel1) && applied(0, theme.channel2), "CH1 above CH2");
+        filter(K::HighPass, 2e6, K::LowPass, 2000, details); // CH1 above half the rate, CH2 filtered.
+        draw(details ? "scope-channel-filters-refused" : "scope-channel-filters-refused-short");
+        ok &= check(model.filterState(0) == S::Refused && model.filterState(1) == S::Applied, "one refused");
+        ok &= check(refused(1, theme.channel1) && applied(0, theme.channel2), "a refusal is filled, details or not");
+    }
+    // Both reasons on a full plot, on one for the short texts and on one too narrow for a reason ("CH1 RAW") and a
+    // filter's name ("CH2 LPF").
+    auto *box = view.element(ElementId::Waveform);
+    const int full = lv_obj_get_width(box);
+    for (const int width : {full, 230, 130}) {
+        lv_obj_set_width(box, width);
+        const std::string size = width == full ? "" : width == 230 ? "-short" : "-narrow";
+        filter(K::Notch50, 1000, K::LowPass, 2000, true); // The record is shorter than a mains period.
+        draw(("scope-channel-filters-period" + size).c_str());
+        ok &= check(model.filterIssue(0) == plot::MathIssue::Period && refused(1, theme.channel1) && applied(0, theme.channel2), "no mains period");
+        if (width == full) ok &= check(reason(1, theme.channel1), "the period's reason fits the plot");
+        filter(K::HighPass, 2e6, K::LowPass, 2000, true);
+        draw(("scope-channel-filters-cutoff" + size).c_str());
+        ok &= check(model.filterIssue(0) == plot::MathIssue::Cutoff && refused(1, theme.channel1) && applied(0, theme.channel2), "above half the rate");
+        if (width == full) ok &= check(reason(1, theme.channel1), "the sample rate's reason fits the plot");
+    }
+    lv_obj_set_width(box, full);
+    filter(K::HighPass, 2e6, K::LowPass, 2000, false);
+    options(plot::Mode::Time, 4); // AVG keeps the bottom row.
+    draw("scope-channel-filters-avg");
+    ok &= check(refused(2, theme.channel1) && applied(1, theme.channel2), "over AVG");
+    options(plot::Mode::Time, 1, true); // The cursors' readouts go above the tags.
+    draw("scope-channel-filters-cursors");
+    ok &= check(refused(1, theme.channel1) && applied(0, theme.channel2), "under the cursor readouts");
+    options(plot::Mode::Time, 1);
+    wave.channelView({true}); // Input 2 is the on-screen CH1.
+    draw("scope-channel-filters-swapped");
+    ok &= check(applied(1, theme.channel1) && refused(0, theme.channel2), "swapped");
+    wave.channelView({});
+    // MATH draws the raw inputs: the same columns with the channels filtered and not.
+    for (const auto math : {plot::Math::Add, plot::Math::Multiply, plot::Math::LowPass}) {
+        options(plot::Mode::Time, 1, false, math);
+        filter(K::Off, 1000, K::Off, 1000, false);
+        const auto raw = model.storage().traces[plot::MathView::TraceIndex];
+        const auto channel = model.storage().traces[0];
+        filter(K::LowPass, 5000, K::HighPass, 2000, false);
+        const auto &traces = model.storage().traces;
+        const size_t bytes = model.viewport().width * sizeof raw.columns[0];
+        ok &= check(raw.enabled && !std::memcmp(raw.columns, traces[plot::MathView::TraceIndex].columns, bytes), "MATH of the raw inputs");
+        ok &= check(std::memcmp(channel.columns, traces[0].columns, bytes) != 0, "CH1 filtered beside MATH");
+    }
+    // Views that filter nothing, and a hidden channel, claim nothing.
+    for (const auto mode : {plot::Mode::XY, plot::Mode::Spectrum, plot::Mode::Waterfall, plot::Mode::Eye}) {
+        options(mode, 1);
+        ok &= check(model.filterState(0) == S::Off && model.filterState(1) == S::Off, "no filter in this view");
+    }
+    options(plot::Mode::Time, 1);
+    auto hidden = wave.options();
+    hidden.channels[0].visible = false;
+    wave.configure(hidden);
+    wave.setFrame(frame);
+    ok &= check(model.filterState(0) == S::Off && model.filterState(1) == S::Applied, "a hidden channel");
+    hidden.channels[0].visible = true;
+    wave.configure(hidden);
+    wave.setFrame(frame);
+    return ok;
 }
 std::string cell(const char *text) {
     std::string out;
@@ -239,6 +356,32 @@ bool trendOverloads() {
     return check(true) &&
         history.span(dmm::History::DefaultSpan - 1) && check(true) &&
         history.span(dmm::History::DefaultSpan + 1) && check(false);
+}
+// QC check's rows in both methods: Beep only where the board has tones (GitHub #752), Results and Statistics
+// only while the check is on, every other row always, each found again by its index.
+bool qcRows(dmm::QcSettings settings) {
+    using Row = ui::MeterQcProperties::Row;
+    for (const auto mode : {dmm::QcMode::Tolerance, dmm::QcMode::Limits}) {
+        settings.mode = mode;
+        const bool limits = mode == dmm::QcMode::Limits;
+        const ui::MeterQcProperties list(settings);
+        unsigned index = 0;
+        for (const Row row : {Row::Method, limits ? Row::Low : Row::Nominal, limits ? Row::High : Row::Tolerance, Row::Beep, Row::Display,
+                              Row::CpkOnScreen, Row::Results, Row::Statistics, Row::Reset, Row::Files}) {
+            if (row == Row::Beep && !board::Current::Features.diodeTones) continue;
+            if ((row == Row::Results || row == Row::Statistics) && !settings.enabled) continue;
+            if (list.row(index) != row || list.index(row) != index) {
+                std::printf("QC check FAILED: row %u, method %u, check %s\n", index, unsigned(mode), settings.enabled ? "on" : "off");
+                return false;
+            }
+            ++index;
+        }
+        if (list.count() != index || list.row(index) != Row::Count) {
+            std::printf("QC check FAILED: %u rows, expected %u\n", list.count(), index);
+            return false;
+        }
+    }
+    return true;
 }
 // The DMM's Base colors on the shell (GitHub #342): the top bar (its background as styled and as
 // drawn, the FPS counter) and the F1-F4 cards on show.
@@ -777,6 +920,76 @@ struct EyeRecord {
 // (a Single adds its own); the plot drawn from the eye's palette; the footer's eye pages; Clear and
 // another threshold start again, the mask keeps the eye; the bitmap it borrowed is zero again in Y-T;
 // the View list ends with it and its page has its rows.
+// The FFT's harmonic markers (GitHub #709) as drawn: a tone with H2 to H5 every 3.2 kHz up to 16 kHz, in the full
+// FFT and in the split Y-T+FFT with the filters' tags and the cursors' readouts, zoomed and panned.
+bool harmonicMarkers(ApplicationView &view, lv_display_t *display, const Theme &theme, scope::FrameMetadata m) {
+    constexpr unsigned Samples = 4096;
+    static uint16_t tone[Samples], quiet[Samples];
+    for (unsigned i = 0; i < Samples; ++i) {
+        const double phase = i * 2 * 3.141592653589793 / 32;
+        tone[i] = uint8_t(std::lround(80 * std::sin(phase) + 8 * std::sin(2 * phase) + 4 * std::sin(3 * phase) +
+                                      2 * std::sin(4 * phase) + std::sin(5 * phase)));
+        quiet[i] = i % 7 == 0;
+    }
+    m.samplesPerSecond = {102400, 1};
+    bool ok = true;
+    const uint16_t ink = lv_color_to_u16(lv_color_hex(theme.foreground));
+    for (const bool split : {false, true}) {
+        view.build(theme);
+        view.measurement(ApplicationState{});
+        view.decoder(split, decoding::View::Split);
+        auto &wave = view.waveform();
+        const auto &model = wave.model();
+        auto options = wave.options();
+        options.mode = split ? plot::Mode::SpectrumOverlay : plot::Mode::Spectrum;
+        options.spectrum.thd = options.spectrum.fullRate = true;
+        options.cursors.time = split;
+        // The marked harmonics, by their columns; any other marker fails.
+        const auto expect = [&](const char *what, const uint16_t *samples, std::initializer_list<unsigned> harmonics) {
+            const uint16_t *banks[] = {samples, nullptr, nullptr, nullptr};
+            wave.configure(options);
+            plot::ChannelFilters filters;
+            filters.channels[0].kind(split ? plot::FilterKind::LowPass : plot::FilterKind::Off);
+            wave.filters(filters);
+            ++m.sequence;
+            view.capture(scope::FrameView(m, banks, Samples), true, 0, DataStatus::Ok);
+            if (!std::strcmp(what, "gap")) const_cast<plot::Trace &>(model.storage().fft).columns[int(model.spectrumColumn(192))] = {};
+            lv_obj_invalidate(lv_screen_active());
+            lv_refr_now(display);
+            const auto plot = wave.plotArea();
+            const auto inked = [&](int x, int y) { return front[y * 320 + x] == ink; };
+            std::string found, wanted;
+            for (int x = plot.x1 + 3; x <= plot.x2 - 3; ++x)
+                for (int y = plot.y1; y + 2 <= plot.y2; ++y) { // Smoothed: 4 and 2 whole pixels left in its first two rows.
+                    bool marker = true;
+                    for (int i = -3; i <= 2; ++i) marker &= inked(x + i, y) == (i >= -2 && i <= 1) && inked(x + i, y + 1) == (i == -1 || !i);
+                    if (marker) { found += std::to_string(x - plot.x1) + " "; break; }
+                }
+            for (const unsigned h : harmonics) wanted += std::to_string(int(model.spectrumColumn(64 * h))) + " ";
+            if (found != wanted) {
+                std::printf("Harmonic markers FAILED: %s, %s, at %sfor %s\n", split ? "Y-T+FFT" : "FFT", what, found.c_str(), wanted.c_str());
+                ok = false;
+            }
+            if (screenshots) bmp(directory + "/harmonics-" + (split ? "ytfft-" : "fft-") + what + ".bmp");
+        };
+        expect("thd", tone, {2, 3, 4, 5});
+        expect("gap", tone, {2, 4, 5});
+        expect("noise", quiet, {});
+        options.spectrum.distortion = uint8_t(scope::SpectrumDistortion::ThdN);
+        m.samplesPerSecond = {204800, 1}; // H4 is at 25.6 kHz, past the band.
+        expect("band", tone, {2, 3});
+        m.samplesPerSecond = {102400, 1};
+        options.zoom = 4;
+        options.panPpb = 250000000; // Bins 192 to 448 of 1025.
+        expect("zoom", tone, {4, 5});
+        options.zoom = 1;
+        options.spectrum.thd = false;
+        expect("off", tone, {});
+    }
+    view.decoder(false, decoding::View::Split);
+    if (ok) std::puts("FFT harmonic markers: H2 to H5 on the trace, the measured band, zoom and pan, a gap, no reading");
+    return ok;
+}
 bool eyeView(ApplicationView &view, lv_display_t *display, const Theme &theme, const EyeRecord &record) {
     bool ok = true;
     const auto fail = [&](const char *what) { std::printf("Eye FAILED: %s\n", what); ok = false; };
@@ -901,6 +1114,7 @@ int main(int argc, char **argv) {
         std::puts("Menu rows clip tall glyphs");
         return 1;
     }
+    if (!filteredClipWindow() || !filteredColumns()) return 1;
     if (!trendOverloads()) {
         std::puts("DMM trend overload and span changes FAILED");
         return 1;
@@ -924,6 +1138,13 @@ int main(int argc, char **argv) {
     for (auto &channel : metadata.channels) { channel.enabled = channel.calibrated = true; channel.voltsPerCode = .01; channel.millivoltsPerDivision = 500; }
     const uint16_t *banks[] = {samples, nullptr, nullptr, nullptr};
     const scope::FrameView frame(metadata, banks, Samples);
+    // The same record with a current probe at 100 mV/A on CH1 (GitHub #324), the widest sensitivity label.
+    auto currentMetadata = metadata;
+    currentMetadata.channels[0].probeKind = scope::ProbeKind::Current;
+    currentMetadata.channels[0].probeNumerator = 10;
+    const scope::FrameView currentFrame(currentMetadata, banks, Samples);
+    ScopeRequest currentRequest;
+    currentRequest.setProbeKind(0, scope::ProbeKind::Current);
     static scope::BodePoint points[21];
     for (unsigned i = 0; i < 21; ++i) {
         points[i].frequencyHz = float(10 * std::pow(10, i / 5.0)); points[i].gainDb = float(-.5 * i); points[i].phaseDeg = float(-4.0 * i);
@@ -1039,6 +1260,8 @@ int main(int argc, char **argv) {
         }
     }
     if (!waterfallView(view, display, theme, metadata, banks, Samples)) return 1;
+    if (!harmonicMarkers(view, display, theme, metadata)) return 1;
+    if (!cursorValues(view, theme)) return 1;
     // The eye diagram's records: NRZ at 10 Mb/s (280 MS/s), SPI with its clock on CH2 (140 MS/s each), UART frames.
     const EyeRecord eyeNrz(eyeSignal(10e6, 280e6, 9e-9, 0.35e-9, 1.5, 65536, 1), nullptr, 280000000);
     const auto spiData = eyeSignal(8e6, 140e6, 12e-9, 0.6e-9, 1.5, 65536, 2);
@@ -1085,6 +1308,33 @@ int main(int argc, char **argv) {
         trigger.calibration(metadata);
         view.properties(trigger, 0);
         shot(display);
+        begin("scope-trigger-holdoff");
+        auto held = trigger.settings();
+        held.holdoffUs = 1200;
+        trigger.begin(held);
+        view.properties(trigger, trigger.row(ui::TriggerEditor::Holdoff));
+        shot(display);
+        // A current probe on CH1: its scale, probe and readouts in amperes, the channel menu's Type and Probe,
+        // and the notice of a tool that measures volts.
+        fresh();
+        begin("scope-current");
+        view.measurement(state);
+        view.scopeSettings(currentMetadata, 0); // The next capture's, as the device passes it.
+        view.capture(currentFrame, false, 0, DataStatus::Ok);
+        shot(display);
+        begin("scope-channel-current");
+        ui::ChannelEditor currentChannel;
+        currentChannel.begin(currentRequest, view.waveform().options(), 0);
+        view.properties(currentChannel, ui::ChannelEditor::Probe);
+        shot(display);
+        begin("notice-current-probe");
+        view.notify(Tooltip::Unavailable, tr(TextId::MsgNeedsVoltageProbe), lv_tick_get());
+        shot(display);
+        view.service(lv_tick_get() + 10000);
+        fresh();
+        view.measurement(state);
+        view.scopeSettings(metadata, 0);
+        view.capture(frame, false, 0, DataStatus::Ok);
         const auto panel = [&](const char *name, const ui::PropertyList &list) {
             for (unsigned row = 0; row < list.count(); row += 5) {
                 const auto label = std::string(name) + "-" + std::to_string(row / 5 + 1);
@@ -1105,6 +1355,28 @@ int main(int argc, char **argv) {
             std::printf("%s FAILED: expected Auto delay at zero pan\n", language.c_str());
             return 1;
         }
+        // REL turns the footer to its page of this kind.
+        const auto turnTo = [&](ui::FooterPages::Kind kind) {
+            const auto &pages = view.scopeFooter().pages();
+            for (unsigned i = 0; i < pages.count() && pages.kind() != kind; ++i) view.scopeFooterPage();
+        };
+        // The FFT page of the footer with its peak level, then, REL turned on, the level cursors' page.
+        const auto fftPages = [&](const std::string &name, const char *peak, const char *levels) {
+            using Kind = ui::FooterPages::Kind;
+            for (const auto kind : {Kind::Spectrum, Kind::Cursors}) {
+                begin((kind == Kind::Spectrum ? name : name + "-cursors").c_str());
+                turnTo(kind);
+                shot(display);
+                const char *expected = kind == Kind::Spectrum ? peak : levels;
+                char footer[128];
+                view.scopeFooter().describe(footer, sizeof footer);
+                if (!std::strstr(footer, expected)) {
+                    std::printf("%s %s FAILED: expected %s in %s\n", language.c_str(), screen.c_str(), expected, footer);
+                    return false;
+                }
+            }
+            return true;
+        };
         generator::Snapshot fftOutput;
         fftOutput.enabled = true;
         fftOutput.applied.actualHz = {1000, 1};
@@ -1118,6 +1390,7 @@ int main(int argc, char **argv) {
             options.mode = mode;
             view.waveform().configure(options);
             view.capture(frame, true, 0, DataStatus::Ok);
+            turnTo(ui::FooterPages::Kind::Spectrum);
             for (const auto shape : {generator::Shape::Sine, generator::Shape::PositiveSine}) {
                 fftOutput.requested.shape = shape;
                 const bool halved = shape == generator::Shape::PositiveSine;
@@ -1158,16 +1431,8 @@ int main(int argc, char **argv) {
             options.spectrum.scale = scale;
             view.waveform().configure(options);
             view.capture(frame, true, 0, DataStatus::Ok);
-            while (view.scopeFooter().pages().page() != 0) view.scopeFooterPage();
-            begin(scale == scope::SpectrumScale::Dbv ? "scope-fft-dbv" : "scope-fft-dbu");
-            char footer[128];
-            view.scopeFooter().describe(footer, sizeof footer);
-            const char *level = scale == scope::SpectrumScale::Dbv ? "-11.0dBV" : "-8.7dBu";
-            if (!std::strstr(footer, level)) {
-                std::printf("%s %s FAILED: expected %s in %s\n", language.c_str(), screen.c_str(), level, footer);
-                return 1;
-            }
-            shot(display);
+            if (!(scale == scope::SpectrumScale::Dbv ? fftPages("scope-fft-dbv", "-11.0dBV", "a|-20.9dBV|b|-60.9dBV|")
+                                                     : fftPages("scope-fft-dbu", "-8.7dBu", "a|-18.6dBu|b|-58.6dBu|"))) return 1;
         }
         // THD+N and SINAD over the audio band, in the readout's place, on the dBV scale.
         // Give the sine an explicit second harmonic so the audio band contains
@@ -1188,8 +1453,8 @@ int main(int argc, char **argv) {
             options.spectrum.distortion = uint8_t(readout);
             view.waveform().configure(options);
             view.capture(audioFrame, true, 0, DataStatus::Ok);
-            begin(readout == scope::SpectrumDistortion::ThdN ? "scope-fft-thdn" : "scope-fft-sinad");
-            shot(display);
+            if (!fftPages(readout == scope::SpectrumDistortion::ThdN ? "scope-fft-thdn" : "scope-fft-sinad",
+                          "-4.9dBV", "a|-20.9dBV|b|-60.9dBV|")) return 1;
             if (!view.waveform().model().spectrumThd().noiseValid()) {
                 std::printf("%s %s FAILED: expected a measured tone\n", language.c_str(), screen.c_str());
                 return 1;
@@ -1347,6 +1612,96 @@ int main(int argc, char **argv) {
             if (mathControls.count() != 3 || mathControls.row(1) != plot::Controls::MathInput) return 1;
             mathControls.options.math = plot::Math::Multiply;
             if (mathControls.count() != 2 || mathControls.row(1) != plot::Controls::MathCoupling) return 1;
+            // Channel > Filter: CH1's own low-pass over the same record and its tag, a cutoff it cannot take,
+            // the Channel menu's Filter and Cutoff rows and the cutoff keypad.
+            const auto filterShot = [&](const char *screen, plot::FilterKind kind, double hz) {
+                fresh();
+                begin(screen);
+                view.measurement(state);
+                auto shown = view.waveform().options();
+                shown.mode = plot::Mode::Time;
+                shown.math = plot::Math::Off;
+                view.waveform().configure(shown);
+                plot::ChannelFilters filters;
+                filters.channels[0].kind(kind);
+                filters.channels[0].cutoffHz(hz);
+                view.waveform().filters(filters);
+                view.scopeContext(0, plot::Focus::Scale, false, true);
+                view.capture(scope::FrameView(m, lane, Samples), true, 0, DataStatus::Ok);
+                shot(display);
+            };
+            filterShot("scope-channel-filter", plot::FilterKind::LowPass, 5000);
+            if (!view.waveform().model().filters().channels[0].on() || view.waveform().model().filterIssue(0) != plot::MathIssue::None) return 1;
+            filterShot("scope-channel-filter-cutoff", plot::FilterKind::HighPass, 2e6);
+            if (view.waveform().model().filterIssue(0) != plot::MathIssue::Cutoff) return 1;
+            plot::Controls filterControls;
+            filterControls.filters = view.waveform().filters();
+            const ui::DisplayProperties displayList(filterControls);
+            const unsigned detailsRow = unsigned(ui::DisplayProperties::Entry::FilterDetails);
+            if (displayList.row(detailsRow) != plot::Controls::FilterDetails || displayList.option(detailsRow) != 1) return 1;
+            filterControls.adjust(plot::Controls::FilterDetails, 1, true);
+            if (filterControls.filters.details() || !filterControls.filters.sameFiltering(view.waveform().filters())) return 1;
+            begin("scope-channel-filter-no-details"); // Show filter details off: the refusal keeps its reason.
+            view.waveform().filters(filterControls.filters);
+            shot(display);
+            if (!channelFilterTags(view, display, scope::FrameView(m, lane, Samples))) return 1;
+            panel("display-filter-details", displayList);
+            view.waveform().filters({});
+            ui::ChannelEditor channelEditor;
+            channelEditor.begin(ScopeRequest{}, view.waveform().options(), 0);
+            plot::ChannelFilters lowPass;
+            lowPass.channels[0].kind(plot::FilterKind::LowPass);
+            lowPass.channels[0].cutoffHz(12500);
+            channelEditor.filters(lowPass);
+            const ui::ChannelMenu channelMenu(channelEditor, ui::ChannelMenu::Page::Root);
+            if (channelMenu.count() != 12 || channelMenu.map(8) != ui::ChannelEditor::Filter || channelMenu.map(9) != ui::ChannelEditor::Cutoff) return 1;
+            panel("channel-filter", channelMenu);
+            for (const unsigned row : {8U, 9U}) { // Selected, each says over the rows what the filter reaches.
+                ui::PropertyNavigator onFilter;
+                onFilter.reset(row);
+                const ui::ChannelMenu selected(channelEditor, ui::ChannelMenu::Page::Root, &onFilter);
+                if (selected.notice() != tr(TextId::ChannelFilterHint)) return 1;
+                begin(row == 8 ? "channel-filter-hint" : "channel-filter-hint-cutoff");
+                view.properties(selected, onFilter);
+                shot(display);
+            }
+            channelEditor.filters({});
+            if (channelMenu.count() != 11 || channelMenu.map(9) != ui::ChannelMenu::TracePage) return 1;
+            ui::CutoffKeypad keypad;
+            keypad.begin(12500);
+            begin("channel-filter-keypad");
+            char keypadTitle[64];
+            i18n::format<TextId::ChannelFilterCutoffTitle>(keypadTitle, sizeof keypadTitle, i18n::Integer(1));
+            view.cutoffKeypad(keypadTitle, keypad);
+            shot(display);
+        }
+        // Settings > Display > Appearance > Theme: Built-in, a theme pack's folders (one in force, one not a
+        // theme), a theme file of its own, then Reload theme JSON.
+        {
+            static ThemeCatalog themes; // Off the stack.
+            themes.clear();
+            const auto add = [&](const char *name, bool folder, bool valid) {
+                ThemeCatalog::Entry entry;
+                std::snprintf(entry.name, sizeof entry.name, "%s", name);
+                entry.folder = folder; entry.valid = valid;
+                themes.add(entry);
+            };
+            add("16_Tokyo_Night", true, true);
+            add("07_Solarized_dark", true, true);
+            add("Broken.json", false, false);
+            add("12_Nord", true, true);
+            add("My_theme_1", true, true);
+            if (themes.count() != 5 || std::strcmp(themes.entry(0).name, "07_Solarized_dark")) return 1;
+            const ui::ThemeList list(themes, ui::ThemeList::First + 1); // Nord in force.
+            if (list.count() != 7 || list.reloadRow() != 6 || !list.theme(5) || list.theme(6)) return 1;
+            panel("themes", list);
+            // Save colors as new theme under Reset all in Scope colors.
+            const ui::ScopeAppearanceProperties scopeColors(Theme::builtin());
+            if (scopeColors.at(scopeColors.count() - 1) != ui::ScopeAppearanceProperties::SaveTheme) return 1;
+            panel("scope-colors", scopeColors);
+            begin("themes-loading"); // Opening: the themes read under a gauge.
+            view.themesLoading(tr(TextId::PageTheme), 12, 34);
+            shot(display);
         }
         // Waveform clone: one period of the eye's UART record made a waveform (its preview, points and rate),
         // and a part that is refused (no whole period at this span).
@@ -1405,6 +1760,10 @@ int main(int argc, char **argv) {
         panel("decoder-i3c", ui::DecoderProperties(i3cPanel));
         panel("decoder-i3c-options", ui::DecoderProperties(i3cPanel, DecoderPage::Protocol));
         panel("decoder-i3c-thresholds", ui::DecoderProperties(i3cPanel, DecoderPage::Thresholds));
+        auto midiPanel = uartPanel;
+        midiPanel.protocol = decoding::Protocol::Midi;
+        panel("decoder-midi", ui::DecoderProperties(midiPanel));
+        panel("decoder-midi-options", ui::DecoderProperties(midiPanel, DecoderPage::Protocol));
         panel("decoder-uart", ui::DecoderProperties(uartPanel));
         panel("decoder-uart-options", ui::DecoderProperties(uartPanel, DecoderPage::Protocol));
         panel("decoder-thresholds", ui::DecoderProperties(uartPanel, DecoderPage::Thresholds));
@@ -1423,6 +1782,43 @@ int main(int argc, char **argv) {
         view.decoderResults(table, "DONE 8 ev", nullptr);
         shot(display);
         view.decoder(false, decoding::View::Table);
+        { // MIDI in the Table: a synthetic 31250 Bd line at 1 MS/s decoded by MidiDecoder.
+            std::vector<uint8_t> line(640, 1);
+            const auto put = [&](uint8_t v) {
+                line.insert(line.end(), 32, 0);
+                for (unsigned b = 0; b < 8; ++b) line.insert(line.end(), 32, uint8_t(v >> b & 1));
+                line.insert(line.end(), 32 + 64, 1);
+            };
+            for (uint8_t v : {0xB0, 7, 100, 0xC0, 5, 0x90, 60, 100, 0xF8, 64, 90, 67, 80, 0xE0, 0, 0x48,
+                              0x80, 60, 64, 0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7, 0xFA})
+                put(uint8_t(v));
+            line.insert(line.end(), 640, 1);
+            auto midiSets = std::make_unique<decoding::ResultSets>();
+            auto &set = midiSets->building();
+            set.reset({}, 1, decoding::Protocol::Midi);
+            set.samplesPerSecond = {1000000, 1}; set.samples = set.processed = uint32_t(line.size());
+            set.status = decoding::DecodeStatus::Done;
+            decoding::protocols::MidiDecoder midi;
+            midi.configure({}, set.samplesPerSecond);
+            midi.start(set, 1);
+            std::vector<decoding::Transition> edges;
+            for (uint32_t i = 1; i < line.size(); ++i) if (line[i] != line[i - 1]) edges.push_back({i, line[i], 0});
+            midi.feed(edges.data(), unsigned(edges.size()), set);
+            midi.finish(uint32_t(line.size()), set);
+            midiSets->publish();
+            fresh();
+            begin("decoder-midi-table");
+            view.measurement(state);
+            view.decoder(true, decoding::View::Table);
+            ui::DecodeTable::Content midiTable;
+            midiTable.set = midiSets->published(); midiTable.sets = midiSets.get(); midiTable.revision = midiSets->revision();
+            midiTable.selected = 2;
+            char status[24];
+            std::snprintf(status, sizeof status, "DONE %u ev", midiTable.set->count());
+            view.decoderResults(midiTable, status, nullptr);
+            shot(display);
+            view.decoder(false, decoding::View::Table);
+        }
         // The DMM: digital, then the analog dial.
         fresh();
         begin("dmm");
@@ -1464,6 +1860,38 @@ int main(int argc, char **argv) {
             std::printf("%s: the DMM's MIN/MAX/AVG or bar is within MinGap of the keys\n", language.c_str());
             ++failed;
         }
+        // The gas-discharge digits (GitHub #732): the Nixie's indicator takes the minus's place, so the
+        // digits do not move with it, and the screens below get the plain digits back.
+        for (const unsigned face : {unsigned(ui::MeterStyles::Panaplex), unsigned(ui::MeterStyles::Nixie)}) {
+            struct { const char *name; dmm::Kind kind; Quantity quantity; const char *unit; double si; const char *text, *shown; } readings[] = {
+                {"minus", dmm::Kind::Dc, Quantity::Voltage, "V", -12.345, "-12.345", "-12.345"},
+                {"plus", dmm::Kind::Dc, Quantity::Voltage, "V", 12.345, "12.345", "+12.345"},
+                {"ac", dmm::Kind::Ac, Quantity::Voltage, "V", 23.047, "23.047", "~23.047"},
+                {"ohm", dmm::Kind::Resistance, Quantity::Resistance, "kOhm", 15670, "15.670", "15.670"}};
+            const bool nixie = face == ui::MeterStyles::Nixie;
+            auto *label = view.element(ElementId::Reading);
+            for (const bool full : {false, true}) {
+                int left = -1;
+                for (const auto &r : readings) {
+                    dmm::Result tube;
+                    tube.kind = r.kind; tube.range = dmm::RangeMode::Auto; tube.primary = {r.si, r.quantity, DataStatus::Ok};
+                    std::strcpy(tube.mainText, r.text); tube.rawMagnitude = 12345; tube.decimals = 3; std::strcpy(tube.unit, r.unit);
+                    ui::MeterContext context{&statistics};
+                    context.face = face; context.showStatistics = context.showBar = full; context.largeReading = !full;
+                    begin((std::string("dmm-") + (nixie ? "nixie-" : "panaplex-") + r.name + (full ? "-full" : "")).c_str());
+                    view.multimeter(tube, false, DataStatus::Ok, context);
+                    shot(display);
+                    lv_area_t area;
+                    lv_obj_get_coords(label, &area);
+                    const auto *font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
+                    if (left < 0) left = area.x1;
+                    if (std::strcmp(lv_label_get_text(label), nixie ? r.shown : r.text) || area.x1 != left || !ui::TubeDigits::glows(font)) {
+                        std::printf("%s %s FAILED: shows \"%s\" from x %d (expected %d)\n", language.c_str(), screen.c_str(), lv_label_get_text(label), int(area.x1), left);
+                        ++failed;
+                    }
+                }
+            }
+        }
         view.multimeter(result, false, DataStatus::Ok, &statistics);
         begin("dmm-analog");
         view.multimeter(result, false, DataStatus::Ok, ui::MeterContext{&statistics, nullptr, nullptr, 3, true, 0, 0});
@@ -1480,6 +1908,50 @@ int main(int argc, char **argv) {
         begin("dmm-high-voltage");
         view.multimeter(mains, false, DataStatus::Ok, warningContext);
         shot(display);
+        {   // The dBm reference (GitHub #747): the widest reading and the user's widest ohms beside the frequency.
+            auto quiet = mains;
+            quiet.primary = {0.0001, Quantity::Voltage, DataStatus::Ok};
+            std::strcpy(quiet.unit, "mV"); std::strcpy(quiet.mainText, "0.100"); quiet.rawMagnitude = 100; quiet.decimals = 3;
+            quiet.secondary = {999.99, Quantity::Frequency, DataStatus::Ok};
+            std::strcpy(quiet.secondaryText, "999.99Hz");
+            ui::MeterContext context;
+            context.dbmOhms = dmm::DbmReference::Maximum;
+            begin("dmm-dbm-reference");
+            view.multimeter(quiet, false, DataStatus::Ok, context);
+            shot(display);
+            context.display = 3;
+            begin("dmm-dbm-reference-analog");
+            view.multimeter(quiet, false, DataStatus::Ok, context);
+            shot(display);
+        }
+        {   // A current clamp on the V jack (GitHub #741): amperes on the voltage function, the clamp named by the jacks.
+            using Clamp = dmm::CurrentClamp;
+            auto clamp = result;
+            clamp.kind = dmm::Kind::Dc;
+            clamp.primary = {12.345, Quantity::Current, DataStatus::Ok};
+            std::strcpy(clamp.unit, "A"); std::strcpy(clamp.mainText, "12.345"); clamp.rawMagnitude = 12345; clamp.decimals = 3;
+            clamp.clamp = {Clamp::MillivoltsPerAmpere100, uint8_t(dmm::Function::VoltageDc), 0};
+            dmm::Statistics amperes;
+            for (const double si : {11.902, 12.345, 12.871}) amperes.push({si, Quantity::Current, DataStatus::Ok});
+            ui::MeterContext context;
+            context.statistics = &amperes;
+            begin("dmm-current-clamp");
+            view.multimeter(clamp, false, DataStatus::Ok, context);
+            shot(display);
+            // The longest line: VFC or RMS, the clamp and the jacks, beside a manual range.
+            clamp.kind = dmm::Kind::Ac; clamp.trueRms = true; clamp.range = dmm::RangeMode::Manual;
+            clamp.vfc = dmm::Functions::VfcModel;
+            clamp.clamp.function = uint8_t(dmm::Function::VoltageAc);
+            clamp.secondary = {50, Quantity::Frequency, DataStatus::Ok};
+            std::strcpy(clamp.secondaryText, "50.00Hz");
+            begin("dmm-current-clamp-ac");
+            view.multimeter(clamp, false, DataStatus::Ok, context);
+            shot(display);
+            context.display = 3;
+            begin("dmm-current-clamp-analog");
+            view.multimeter(clamp, false, DataStatus::Ok, context);
+            shot(display);
+        }
         {   // QC check: PASS, FAIL and "no limits", with the statistics shown and off.
             auto part = result;
             part.kind = dmm::Kind::Resistance;
@@ -1497,6 +1969,93 @@ int main(int argc, char **argv) {
             begin("dmm-qc-pass");
             view.multimeter(part, false, DataStatus::Ok, qc);
             shot(display);
+            {   // Statistics > Cpk on DMM: Cpk after the counts, in the band's width past the verdict.
+                char cpk[80];
+                std::snprintf(cpk, sizeof cpk, "%s 1234  %s 56  Cpk 1.42", tr(TextId::QcPass), tr(TextId::QcFail));
+                ui::MeterContext withCpk = qc;
+                withCpk.qcCounts = cpk;
+                begin("dmm-qc-cpk");
+                view.multimeter(part, false, DataStatus::Ok, withCpk);
+                shot(display);
+            }
+            {   // QC check > Statistics: 1 kOhm +-5 % parts, off-centre, a few beyond the limits; then too few parts, none.
+                static dmm::QcStatistics parts; // Off the stack.
+                parts.reset(950, 1050);
+                for (int i = 0; i < 120; ++i) {
+                    const double v = 1012 + 9 * std::sin(i * 1.7) + 4 * std::cos(i * 0.3) + (i % 40 == 0 ? 45 : 0);
+                    parts.add(v, v >= 950 && v <= 1050);
+                }
+                const auto summary = parts.summary(50);
+                if (summary.count != 50 || !summary.capable) return 1;
+                char source[48];
+                i18n::format<TextId::QcLastParts>(source, sizeof source, i18n::Integer(50));
+                begin("qc-statistics");
+                view.qcStatistics(ui::QcStatisticsView::make(summary, dmm::Function::Resistance, false, tr(TextId::QcStatistics), source, true));
+                ui::SoftKeys statsKeys; // As ApplicationController::qcStatisticsSoftKeys(): F1 the parts, F2 Cpk on DMM, F4 Back.
+                statsKeys.keys[0] = {TextId::QcParts, "50", true};
+                char cp[12], cpk[12];
+                std::snprintf(cp, sizeof cp, "%s", ui::QcStatisticsView::make(summary, dmm::Function::Resistance, false, "", "", true).cp);
+                std::snprintf(cpk, sizeof cpk, "%s", ui::QcStatisticsView::make(summary, dmm::Function::Resistance, false, "", "", true).cpk);
+                const auto grade = [](dmm::QcStatistics::Capability c) { // As qcStatisticsSoftKeys().
+                    using C = dmm::QcStatistics::Capability;
+                    return c == C::Capable ? 0x15803du : c == C::Marginal ? 0xa16207u : c == C::Poor ? 0xb91c1cu : ui::SoftKey::NoFill;
+                };
+                statsKeys.keys[1] = {"Cp", cp, false, ui::SoftSign::None, grade(summary.cpCapability())};
+                statsKeys.keys[2] = {"Cpk", cpk, false, ui::SoftSign::None, grade(summary.capability())};
+                statsKeys.keys[3] = {TextId::Back, "", true};
+                view.softKeys(&statsKeys);
+                shot(display);
+                view.softKeys(nullptr);
+                dmm::QcStatistics few;
+                few.reset(4.5e-9, 4.9e-9);
+                for (double v : {4.62e-9, 4.71e-9, 4.68e-9, 4.95e-9}) few.add(v, v <= 4.9e-9);
+                begin("qc-statistics-few");
+                view.qcStatistics(ui::QcStatisticsView::make(few.summary(), dmm::Function::Capacitance, false, "Statistics: QC00012.CSV",
+                                                              tr(TextId::QcAllParts), false));
+                ui::SoftKeys logKeys; // A saved log's page: F1 the parts, F4 Back (the arrows: the next log).
+                logKeys.keys[0] = {TextId::QcParts, TextId::MsgAll, true};
+                logKeys.keys[1] = {"Cp", "0.46", false, ui::SoftSign::None, 0xb91c1c};
+                logKeys.keys[2] = {"Cpk", "0.37", false, ui::SoftSign::None, 0xb91c1c};
+                logKeys.keys[3] = {TextId::Back, "", true};
+                view.softKeys(&logKeys);
+                shot(display);
+                view.softKeys(nullptr);
+                begin("qc-statistics-none");
+                view.qcStatistics(ui::QcStatisticsView::make(dmm::QcStatistics::Summary{}, dmm::Function::Resistance, false,
+                                                              tr(TextId::QcStatistics), tr(TextId::QcAllParts), true));
+                shot(display);
+                {   // A 5 V supply +-2 %: readings, not parts; a spread wider than the tolerance (the longest verdicts scroll).
+                    dmm::QcStatistics supply;
+                    supply.reset(4.9, 5.1);
+                    for (int i = 0; i < 40; ++i) { const double v = 5.03 + 0.06 * std::sin(i * 2.3); supply.add(v, v >= 4.9 && v <= 5.1); }
+                    const auto volts = supply.summary();
+                    if (volts.verdict() != dmm::QcStatistics::Verdict::Wide) return 1;
+                    char all[48];
+                    std::snprintf(all, sizeof all, "%s", tr(TextId::QcAllReadings));
+                    const auto page = ui::QcStatisticsView::make(volts, dmm::Function::VoltageDc, false, tr(TextId::QcStatistics), all, true);
+                    if (!page.comment || std::strcmp(page.comment, tr(TextId::QcVerdictWideReadings))) return 1;
+                    begin("qc-statistics-readings");
+                    view.qcStatistics(page);
+                    ui::SoftKeys voltKeys;
+                    voltKeys.keys[0] = {TextId::QcReadings, TextId::MsgAll, true};
+                    voltKeys.keys[1] = {"Cp", page.cp, false, ui::SoftSign::None, 0xb91c1c};
+                    voltKeys.keys[2] = {"Cpk", page.cpk, false, ui::SoftSign::None, 0xb91c1c};
+                    voltKeys.keys[3] = {TextId::Back, "", true};
+                    view.softKeys(&voltKeys);
+                    shot(display);
+                    view.softKeys(nullptr);
+                }
+                dmm::QcSettings on;
+                on.enabled = true; on.function = dmm::Function::Resistance; on.nominal = 1000; on.nominalSet = true;
+                dmm::QcSettings off = on;
+                off.enabled = false;
+                if (!qcRows(on) || !qcRows(off)) return 1;
+                const ui::MeterQcProperties menu(on), offMenu(off);
+                panel("qc-menu-statistics", menu);
+                panel("qc-menu-off", offMenu);
+                fresh();
+                view.measurement(state); // The menus closed: the band again.
+            }
             begin("dmm-qc-fail");
             qc.qcVerdict = dmm::QcVerdict::Fail;
             view.multimeter(part, false, DataStatus::Ok, qc);
@@ -1517,6 +2076,20 @@ int main(int argc, char **argv) {
             qc.qcLimits = "950.0 \xCE\xA9 .. 1.050 k\xCE\xA9";
             view.multimeter(part, false, DataStatus::Ok, qc);
             shot(display);
+            {   // The bar off (DMM appearance): the band keeps the bar's place, over the buttons' row never.
+                ui::MeterContext noBar = qc;
+                noBar.showStatistics = true;
+                noBar.showBar = false;
+                noBar.qcVerdict = dmm::QcVerdict::Fail;
+                noBar.qcLabel = tr(TextId::LevelHigh);
+                begin("dmm-qc-nobar");
+                view.multimeter(part, false, DataStatus::Ok, noBar);
+                shot(display);
+                noBar.showStatistics = false;
+                begin("dmm-qc-nobar-nostats");
+                view.multimeter(part, false, DataStatus::Ok, noBar);
+                shot(display);
+            }
             {   // The trend view: no band, the pill after LIVE.
                 ui::MeterContext trend = qc;
                 trend.display = 2;
@@ -1562,6 +2135,23 @@ int main(int argc, char **argv) {
                 shot(display);
                 editor.focus(0);
             }
+            if (board::Current::Features.diodeTones) { // No Wireless Module buzzer: said beside the Beep switch, which still works.
+                using Row = ui::MeterQcProperties::Row;
+                ui::MeterQcProperties silent(settings);
+                silent.tonesSilent(true);
+                const unsigned beep = silent.index(Row::Beep);
+                const auto expected = std::string(tr(TextId::QcBeep)) + ": " + tr(TextId::MeterTonesNoModule);
+                begin("dmm-qc-beep-silent");
+                view.properties(silent, beep);
+                shot(display);
+                auto *name = findLabel(view.menu(), expected.c_str());
+                const bool said = name && visible(name) && silent.kind(beep) == ui::PropertyKind::Toggle;
+                if (!said || !silent.choose(beep, 0) || silent.settings().beep || silent.nameId(beep) != TextId::QcBeep ||
+                    !silent.choose(beep, 1) || !silent.settings().beep) {
+                    std::printf("%s %s FAILED: expected a working switch named %s\n", language.c_str(), screen.c_str(), expected.c_str());
+                    return 1;
+                }
+            }
             ui::MeterQcProperties live(settings);
             live.counts(12, 3).capture(ui::MeterQcProperties::Row::Nominal, true, 1003.5);
             begin("dmm-qc-capture");
@@ -1575,8 +2165,8 @@ int main(int argc, char **argv) {
             shot(display);
             settings.enabled = false;
             ui::MeterQcProperties off(settings);
-            begin("dmm-qc-menu-off");
-            view.properties(off, navigator);
+            begin("dmm-qc-menu-off"); // Its last page: the first is the same with the check on.
+            view.properties(off, off.index(ui::MeterQcProperties::Row::Files));
             shot(display);
             begin("dmm-qc-files");
             ui::ImageList list;
@@ -1593,8 +2183,13 @@ int main(int argc, char **argv) {
             list.visible = 4; list.total = 14; list.first = 0; list.selected = 1; list.location = "";
             view.sessions(list, "QC00007.CSV");
             shot(display);
+            view.measurement(state); // The list closed: the DMM again.
         }
         begin("dmm-high-voltage-analog"); // The default: the sign only.
+        if (view.overlayActive()) { // It would stand in for this and the DMM screens after it (GitHub #750).
+            std::printf("%s %s FAILED: a menu is still open over the DMM\n", language.c_str(), screen.c_str());
+            return 1;
+        }
         warningContext.warningColor = MeterPreferences::DefaultWarningColor;
         warningContext.display = 3;
         view.multimeter(mains, false, DataStatus::Ok, warningContext);
@@ -1819,6 +2414,26 @@ int main(int argc, char **argv) {
         begin("dmm-voltage-warning");
         view.properties(ui::MeterVoltageWarningProperties(), ui::MeterVoltageWarningProperties::Color);
         shot(display);
+        meter.clamp(dmm::CurrentClamp::MillivoltsPerAmpere100);
+        meterMenu.page(MeterPage::Root);
+        begin("dmm-current-clamp-row");
+        view.properties(meterMenu, meterMenu.row(ui::MeterProperties::CurrentClamp));
+        shot(display);
+        meter.dbm({dmm::DbmReference::Maximum, dmm::DbmReference::Maximum});
+        begin("dmm-dbm-reference-row");
+        view.properties(meterMenu, meterMenu.row(ui::MeterProperties::DbmReference));
+        shot(display);
+        begin("dmm-dbm-reference-choices");
+        {
+            ui::PropertyNavigator choices;
+            choices.reset(meterMenu.row(ui::MeterProperties::DbmReference));
+            choices.keys(Keypad::Menu, meterMenu);
+            view.properties(meterMenu, choices);
+        }
+        shot(display);
+        begin("dmm-dbm-custom-row");
+        view.properties(meterMenu, meterMenu.row(ui::MeterProperties::DbmCustom));
+        shot(display);
         begin("dmm-current-loop-panel");
         view.properties(ui::MeterCurrentLoopProperties({-400, 1000}), ui::MeterCurrentLoopProperties::Low);
         shot(display);
@@ -1845,6 +2460,31 @@ int main(int argc, char **argv) {
         view.notify(Tooltip::Usage, warning, lv_tick_get());
         shot(display);
         view.service(lv_tick_get() + 10000);
+        // A platinum RTD (GitHub #641): the sensor and its lead resistance, without the thermocouple's rows.
+        auto rtd = automatic;
+        rtd.sensor = dmm::TemperatureSensor::Pt1000;
+        rtd.leadCentiOhms = 35;
+        meter.temperature(rtd);
+        begin("dmm-rtd-sensor");
+        view.properties(meterMenu, meterMenu.row(ui::MeterProperties::TemperatureSensor));
+        shot(display);
+        begin("dmm-rtd-lead");
+        view.properties(meterMenu, meterMenu.row(ui::MeterProperties::LeadResistance));
+        shot(display);
+        // The reading offset (GitHub #608) being edited, and the reading with it over the rows.
+        dmm::Result celsius;
+        celsius.primary = {1234.5, Quantity::Temperature, DataStatus::Ok};
+        std::strcpy(celsius.unit, "degC");
+        meter.reading(celsius, DataStatus::Ok, 0);
+        {
+            ui::PropertyNavigator offset;
+            offset.reset(meterMenu.row(ui::MeterProperties::TemperatureOffset));
+            offset.keys(Keypad::Menu, meterMenu);
+            offset.keys(Keypad::Down, meterMenu);
+            begin("dmm-temperature-offset");
+            view.properties(meterMenu, offset);
+        }
+        shot(display);
         // The generator and its Wave panel.
         fresh();
         begin("generator");

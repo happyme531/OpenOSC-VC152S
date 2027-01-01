@@ -7,7 +7,11 @@ struct Vc152sIdentity {
     static constexpr const char *Name = "VC152S";
     static constexpr const char *RecoveryProduct = "VC152S Recovery";
     static constexpr const char *InstrumentProduct = "VC152S Instruments";
+#ifdef OPENOSC_GD32H737
+    static constexpr const char *AboutText = "VC152S / GD32H737VMT6";
+#else
     static constexpr const char *AboutText = "VC152S / STM32H7B0";
+#endif
     static constexpr uint32_t ImageBoardId = 0x32353153;
     static constexpr uint32_t FlashEnd = 0x08200000;
 };

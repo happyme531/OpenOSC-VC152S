@@ -1,5 +1,7 @@
 #include "openosc/acquisition/counter_window.hpp"
 #include "openosc/generator/module_link.hpp"
+#include "openosc/input/gestures.hpp"
+#include "openosc/platform/input.hpp"
 #include "openosc/settings/preferences_json.hpp"
 #include "openosc/ui/settings/menu.hpp"
 #include <initializer_list>
@@ -81,6 +83,20 @@ void test_calibration_menu_offers_only_supported_operations() {
     TEST_ASSERT_EQUAL_INT(int(SettingsAction::Back), int(menu.entry(5).action));
 }
 
+void test_back_and_runstop_do_not_collide_with_hold_mode() {
+    TEST_ASSERT_EQUAL_UINT32(0, KeyEvents::HoldMode & Keypad::All);
+    TEST_ASSERT_TRUE((Keypad::All & Keypad::Back) != 0);
+    TEST_ASSERT_TRUE((Keypad::All & Keypad::RunStop) != 0);
+    KeyGestures gestures;
+    TEST_ASSERT_FALSE(gestures.poll(0, 0).any());
+    TEST_ASSERT_FALSE(gestures.poll(Keypad::Back, 10).any());
+    TEST_ASSERT_FALSE(gestures.poll(Keypad::Back, 40).any());
+    TEST_ASSERT_FALSE(gestures.poll(0, 50).any());
+    const auto tap = gestures.poll(0, 80);
+    TEST_ASSERT_EQUAL_UINT16(Keypad::Back, tap.shortPress);
+    TEST_ASSERT_EQUAL_UINT16(0, tap.shortPress & KeyEvents::HoldMode);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_settings_keep_language_and_key_guide_without_wireless);
@@ -88,5 +104,6 @@ int main(int, char**) {
     RUN_TEST(test_generator_finishes_on_transmit_and_sends_queued_off);
     RUN_TEST(test_single_counter_follows_route_without_waiting_for_absent_input);
     RUN_TEST(test_legacy_generator_settings_preserve_other_preferences);
+    RUN_TEST(test_back_and_runstop_do_not_collide_with_hold_mode);
     return UNITY_END();
 }

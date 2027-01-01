@@ -907,6 +907,7 @@
             "full": "گرفتن مرجع CH{channel}"
         },
         "controls_clear": {
+            "lite": "پاک کردن تاریخچه",
             "full": "پاک کردن تاریخچه و مرجع"
         },
         "controls_clock_correction": {
@@ -1251,6 +1252,9 @@
         "decode_channel_off": {
             "full": "یک کانال منبع خاموش یا ثبت‌نشده است"
         },
+        "decode_probe_types": {
+            "full": "خط‌ها در V و A: نوع CH1 و CH2 را یکسان کنید"
+        },
         "decode_coupling": {
             "full": "منبع با کوپلینگ AC است: DC را روی CH1 و CH2 بگذارید"
         },
@@ -1333,6 +1337,9 @@
         "decoder_auto_floor": {
             "full": "خودکار ({percent} %، کمینه {volts} V)"
         },
+        "decoder_auto_floor_amperes": {
+            "full": "خودکار ({percent} %، کمینه {amperes} A)"
+        },
         "decoder_auto_swing": {
             "full": "خودکار ({percent} % از نوسان)"
         },
@@ -1404,6 +1411,9 @@
         "decoder_hysteresis_mv": {
             "full": "هیسترزیس mV"
         },
+        "decoder_hysteresis_ma": {
+            "full": "هیسترزیس mA"
+        },
         "decoder_id_bytes": {
             "full": "ID: {id} بایت"
         },
@@ -1436,6 +1446,9 @@
         },
         "decoder_manual_millivolts": {
             "full": "دستی (mV)"
+        },
+        "decoder_manual_milliamperes": {
+            "full": "دستی (mA)"
         },
         "decoder_manual_start": {
             "full": "شروع دستی"
@@ -1636,6 +1649,12 @@
         },
         "face_segment": {
             "full": "Segment"
+        },
+        "face_panaplex": {
+            "full": "Panaplex"
+        },
+        "face_nixie": {
+            "full": "Nixie"
         },
         "factory": {
             "full": "کارخانه"
@@ -1903,7 +1922,7 @@
             "full": "آفست ADC بالا، رکوردهای جدید CH1"
         },
         "header_performance": {
-            "full": "داده USB فقط در 200 MHz، بدون ری‌استارت"
+            "full": "بدون ری‌استارت اعمال می‌شود"
         },
         "header_power": {
             "full": "USB / خروجی فعال: مانع خاموشی خودکار"
@@ -2459,6 +2478,9 @@
         "meter_temperature_units": {
             "full": "واحد دما"
         },
+        "meter_temperature_sensor": {"full": "حسگر"},
+        "meter_lead_resistance": {"full": "مقاومت سیم"},
+        "meter_temperature_offset": {"full": "تصحیح دما"},
         "meter_thermocouple_type": {
             "full": "نوع ترموکوپل"
         },
@@ -2669,6 +2691,7 @@
         "msg_cannot_delete_session": {
             "full": "حذف جلسه ممکن نیست"
         },
+        "msg_cannot_delete_file": "حذف فایل ممکن نیست",
         "msg_cannot_enable_output": {
             "full": "فعال‌سازی خروجی ممکن نیست"
         },
@@ -3148,6 +3171,9 @@
         },
         "msg_need_a_clean_sine_check_signal": {
             "full": "سینوس تمیز لازم است. سیگنال را بررسی کنید."
+        },
+        "msg_needs_voltage_probe": {
+            "full": "برای پروب جریان نیست: نوع را روی ولتاژ بگذارید"
         },
         "msg_needs_ch1_alone_at_10_25_ns": {
             "full": "نیازمند CH1 تنها در 10/25 ns، بدون Roll/GEN",
@@ -3804,6 +3830,15 @@
         "probe": {
             "full": "پروب"
         },
+        "probe_type": {
+            "full": "نوع"
+        },
+        "probe_voltage": {
+            "full": "ولتاژ"
+        },
+        "probe_current": {
+            "full": "جریان"
+        },
         "range_auto": {
             "full": "AUTO"
         },
@@ -4138,6 +4173,7 @@
         "settings_generator_layout": {
             "full": "چیدمان ژنراتور سیگنال"
         },
+        "settings_generator_keep_powered": {"full": "روشن نگه داشتن ماژول"},
         "settings_generator_reference": {
             "full": "مرجع 1 kHz"
         },
@@ -4292,9 +4328,6 @@
         "settings_usb_remote": {
             "full": "کنترل از راه دور USB"
         },
-        "settings_use_built_in_theme": {
-            "full": "استفاده از پوسته‌ی داخلی"
-        },
         "settings_use_factory_gain": {
             "full": "استفاده از گین کارخانه"
         },
@@ -4310,6 +4343,21 @@
         "settings_waveforms": {
             "full": "شکل موج‌ها"
         },
+        "plugins": "افزونه‌ها",
+        "plugin_file": "فایل",
+        "plugin_autostart": "شروع خودکار",
+        "plugin_start_at_boot": "هنگام روشن شدن اجرا شود؟",
+        "plugin_replace_startup": "افزونه شروع جایگزین شود؟",
+        "plugin_clear_startup": "شروع خودکار غیرفعال شود؟",
+        "plugin_enable_first": "ابتدا افزونه را فعال کنید",
+        "plugin_enable": "فعال‌سازی",
+        "plugin_disable": "غیرفعال‌سازی",
+        "plugin_enable_title": "افزونه فعال شود؟",
+        "plugin_replace_title": "افزونه در حال اجرا متوقف شود؟",
+        "plugin_press_key": "کلید روی خود دستگاه را بزنید",
+        "plugin_none": "فایل .OPL در {path} وجود ندارد",
+        "plugin_output_off": "ابتدا خروجی ژنراتور را خاموش کنید",
+        "plugin_truncated": "همه فایل‌های افزونه نمایش داده نمی‌شوند",
         "settings_wireless_module": {
             "full": "ماژول بی‌سیم"
         },
@@ -4424,12 +4472,6 @@
         "temperature": {
             "full": "دما"
         },
-        "theme_built_in": {
-            "full": "پوسته: داخلی"
-        },
-        "theme_custom": {
-            "full": "پوسته: JSON سفارشی"
-        },
         "time_per_division": {
             "full": "زمان / خانه"
         },
@@ -4504,6 +4546,9 @@
         },
         "trigger_high_level": {
             "full": "سطح بالا"
+        },
+        "trigger_holdoff": {
+            "full": "مکث پس از تریگر"
         },
         "trigger_less_than": {
             "full": "کمتر از"
@@ -4617,15 +4662,6 @@
             "full": "روشن {time}",
             "compact": "{time}"
         },
-        "usb_auto_only": {
-            "full": "خودکار (فقط {mhz} MHz)"
-        },
-        "usb_enabled_only": {
-            "full": "فعال (فقط {mhz} MHz)"
-        },
-        "usb_off_at": {
-            "full": "{mode}، خاموش در {mhz}"
-        },
         "usb_off_on_hsi": {
             "full": "{mode}، خاموش با HSI"
         },
@@ -4641,6 +4677,10 @@
         "voltage_warning_notice": {
             "full": "علامت خطر در آستانه یا بالاتر از آن"
         },
+        "meter_current_clamp": {"full": "گیره جریان"},
+        "meter_dbm_reference": "مرجع dBm",
+        "meter_dbm_custom": "مرجع سفارشی dBm",
+        "meter_dbm_custom_choice": {"full": "سفارشی"},
         "current_loop_row": {"full": "بازه 4-20 mA"},
         "current_loop_zero_row": {"full": "بازه 0-20 mA"},
         "current_loop_title": {"full": "بازه 4-20 mA"},
@@ -5115,6 +5155,70 @@
         "plot_math_period": {
             "full": "MATH: یک دوره برق روی صفحه لازم است",
             "short": "MATH: زمان بیشتر"
-        }
+        },
+        "qc_statistics": "آمار",
+        "qc_parts": "قطعه‌ها",
+        "qc_mean": "میانگین",
+        "qc_no_parts": "هنوز قطعه‌ای بررسی نشده",
+        "qc_all_parts": "همه قطعه‌ها",
+        "qc_last_parts": "{count} قطعه آخر",
+        "qc_few_parts": {
+            "full": "کمتر از 30 قطعه: Cp/Cpk تقریبی",
+            "short": "< 30 قطعه: تقریبی"
+        },
+        "qc_cpk_on_screen": "Cpk روی DMM",
+        "qc_sigma": "σ",
+        "qc_verdict_good": "باریک و در مرکز: بسیار خوب",
+        "qc_verdict_near_upper": "پراکندگی خوب، ولی نزدیک حد بالا",
+        "qc_verdict_near_lower": "پراکندگی خوب، ولی نزدیک حد پایین",
+        "qc_verdict_fail_upper": "پراکندگی خوب، خیلی نزدیک حد بالا: قطعه رد می‌شود",
+        "qc_verdict_fail_lower": "پراکندگی خوب، خیلی نزدیک حد پایین: قطعه رد می‌شود",
+        "qc_verdict_tight": "پراکندگی به‌زحمت جا می‌شود: حاشیه کم",
+        "qc_verdict_tight_off": "پراکندگی به‌زحمت جا می‌شود و خارج از مرکز: قطعه رد می‌شود",
+        "qc_verdict_wide": "پراکندگی خیلی زیاد: قطعه رد می‌شود",
+        "qc_verdict_none": "هنوز پراکندگی کافی برای Cp/Cpk نیست",
+        "qc_readings": "خوانش‌ها",
+        "qc_no_readings": "هنوز خوانشی بررسی نشده",
+        "qc_all_readings": "همه خوانش‌ها",
+        "qc_last_readings": "{count} خوانش آخر",
+        "qc_few_readings": {
+            "full": "کمتر از 30 خوانش: Cp/Cpk تقریبی",
+            "short": "< 30 خوانش: تقریبی"
+        },
+        "qc_verdict_fail_upper_readings": "پراکندگی خوب، خیلی نزدیک حد بالا: خوانش‌ها خارج از حد",
+        "qc_verdict_fail_lower_readings": "پراکندگی خوب، خیلی نزدیک حد پایین: خوانش‌ها خارج از حد",
+        "qc_verdict_tight_off_readings": "پراکندگی به‌زحمت جا می‌شود و خارج از مرکز: خوانش‌ها خارج از حد",
+        "qc_verdict_wide_readings": "پراکندگی خیلی زیاد: خوانش‌ها خارج از حد",
+        "theme_built_in_row": "داخلی",
+        "theme_active": "فعال",
+        "msg_not_a_theme": "تم نیست",
+        "theme_save_colors": "ذخیره رنگ‌ها به عنوان تم جدید",
+        "msg_theme_saved_as": "ذخیره شد: {name}",
+        "msg_cannot_save_theme": "ذخیره تم ممکن نیست",
+        "theme_keep": "نگه‌داری",
+        "msg_theme_applied": "تم اعمال شد",
+        "themes_loading": "بارگیری تم‌ها",
+        "theme_delete_title": "حذف تم",
+        "msg_theme_deleted": "تم حذف شد",
+        "msg_cannot_delete_theme": "حذف تم ممکن نیست",
+        "msg_themes_truncated": "نمایش {shown} از {total} پوسته",
+        "channel_filter": "فیلتر",
+        "channel_filter_hint": "منحنی و اندازه‌گیری‌های صفحه را تغییر می‌دهد. تریگر، FFT، MATH و رکوردهای ذخیره‌شده بدون فیلتر می‌مانند.",
+        "controls_filter_details": "نمایش جزئیات فیلتر",
+        "channel_filter_cutoff_title": "CH{channel} فرکانس قطع",
+        "channel_filter_range": "فرکانس قطع: 10 هرتز تا 50 مگاهرتز",
+        "keypad_enter": "تأیید",
+        "plot_filter_cutoff": {
+            "full": "CH{channel} بدون فیلتر: نرخ نمونه‌برداری کم است",
+            "short": "CH{channel} بدون فیلتر: نرخ کم"
+        },
+        "plot_filter_period": {
+            "full": "CH{channel} بدون فیلتر: یک دوره برق لازم است",
+            "short": "CH{channel} بدون فیلتر: زمان بیشتر"
+        },
+        "companion_beeper_group": "بوق",
+        "companion_beeper_title": "بوق",
+        "companion_beeper_pitch": "فرکانس صدا",
+        "companion_beeper_test": "آزمایش بوق"
     }
 }

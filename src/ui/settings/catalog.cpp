@@ -12,8 +12,13 @@ constexpr bool WirelessRow = board::Current::WirelessCompanion;
 #else
 constexpr bool WirelessRow = false;
 #endif
+#if OPENOSC_PLUGINS
+constexpr bool PluginsRow = true;
+#else
+constexpr bool PluginsRow = false;
+#endif
 constexpr auto root = [] {
-    std::array<SettingsEntry, WirelessRow ? 7 : 6> rows{};
+    std::array<SettingsEntry, 6 + (WirelessRow ? 1 : 0) + (PluginsRow ? 1 : 0)> rows{};
     unsigned i = 0;
     rows[i++] = {TextId::SettingsDisplay, Action::None, Page::Display};
     rows[i++] = {TextId::SettingsFilesAndUsb, Action::None, Page::Files};
@@ -21,6 +26,7 @@ constexpr auto root = [] {
     if constexpr (WirelessRow) rows[i++] = {TextId::SettingsWirelessModule, Action::Companion};
     rows[i++] = {TextId::SettingsLanguage, Action::Language};
     rows[i++] = {TextId::SettingsKeysAndTips, Action::None, Page::KeysAndTips};
+    if constexpr (PluginsRow) rows[i++] = {TextId::Plugins, Action::Plugins};
     rows[i] = {TextId::Back, Action::Back};
     return rows;
 }();
@@ -28,7 +34,11 @@ constexpr SettingsEntry display[] = {
     {TextId::SettingsBrightness, Action::Brightness},
     {TextId::SettingsMenuContrast, Action::MenuContrast}, // Menus black with white text (GitHub #44).
     {TextId::SettingsStatusBar, Action::None, Page::StatusBar},
+#if defined(OPENOSC_LITE)
+    {TextId::SettingsScopeColors, Action::ScopeColors},
+#else
     {TextId::SettingsAppearance, Action::None, Page::Appearance},
+#endif
     {TextId::Back, Action::Back},
 };
 constexpr SettingsEntry statusBar[] = {
@@ -40,16 +50,13 @@ constexpr SettingsEntry statusBar[] = {
 };
 // The instruments' looks: a second way into each one's own editor, Back returns here.
 constexpr SettingsEntry appearance[] = {
-    {TextId::SettingsTheme, Action::None, Page::Theme},
+#if !defined(OPENOSC_LITE)
+    {TextId::SettingsTheme, Action::Themes}, // The themes of /openosc/UI, shown live (ThemeList).
     {TextId::SettingsScopeLayout, Action::ScopeLayout},
     {TextId::SettingsScopeColors, Action::ScopeColors},
     {TextId::SettingsDmmAppearance, Action::MeterAppearance},
     {TextId::SettingsGeneratorLayout, Action::GeneratorLayout},
-    {TextId::Back, Action::Back},
-};
-constexpr SettingsEntry theme[] = {
-    {TextId::SettingsReloadThemeJson, Action::ReloadTheme},
-    {TextId::SettingsUseBuiltInTheme, Action::BuiltinTheme},
+#endif
     {TextId::Back, Action::Back},
 };
 constexpr SettingsEntry keysAndTips[] = {
@@ -63,10 +70,12 @@ constexpr SettingsEntry keysAndTips[] = {
 };
 // The first screen shows all four assignments together.
 constexpr SettingsEntry scopeKeys[] = {
+#if !defined(OPENOSC_LITE)
     {TextId::SettingsF1Hold, Action::F1Hold},
     {TextId::SettingsF2Hold, Action::F2Hold},
     {TextId::SettingsF3Hold, Action::F3Hold},
     {TextId::SettingsF4Hold, Action::F4Hold},
+#endif
     {TextId::SettingsAutoKey, Action::AutoKey},
     {TextId::SettingsAutoOffset, Action::AutoOffset},
     {TextId::SettingsKeepScopeZoom, Action::KeepScopeZoom},
@@ -95,12 +104,16 @@ constexpr SettingsEntry keyGuide[] = {
     {TextId::Count, Action::GuideModeHold}, {TextId::Count, Action::GuideMenu}, {TextId::Count, Action::GuideMenuHold},
     {TextId::Count, Action::GuideHold}, {TextId::Count, Action::GuideHoldHold}, {TextId::Count, Action::GuideRel},
     {TextId::Count, Action::GuideRelHold}, {TextId::Count, Action::GuideAuto}, {TextId::Count, Action::GuideAutoHold},
+#if !defined(OPENOSC_LITE)
     {TextId::Count, Action::GuideHoldMode},
+#endif
     {TextId::Back, Action::Back},
 };
 constexpr SettingsEntry files[] = {
     {TextId::SettingsScreenshots, Action::Images},
+#if !defined(OPENOSC_LITE)
     {TextId::SettingsWaveforms, Action::Captures}, // The Analyze exports in /openosc/CAPTURES (GitHub #186).
+#endif
     {TextId::SettingsRecoveryUsbFiles, Action::Recovery},
     {TextId::SettingsUsb, Action::None, Page::Usb},
     {TextId::SettingsStorage, Action::Storage, Page::Storage}, // Device > Storage; Back returns here.
@@ -115,9 +128,11 @@ constexpr SettingsEntry usb[] = {
 };
 constexpr SettingsEntry clearFiles[] = {
     {TextId::SettingsClearScreenshots, Action::ClearImages},
+#if !defined(OPENOSC_LITE)
     {TextId::SettingsClearWaveforms, Action::ClearCaptures},
     {TextId::LogCsvFiles, Action::ClearCsvLogs},
     {TextId::LogSavedSessions, Action::ClearSessions},
+#endif
     {TextId::Back, Action::Back},
 };
 constexpr SettingsEntry device[] = {
@@ -158,6 +173,9 @@ constexpr SettingsEntry power[] = {
 constexpr SettingsEntry powerGenerator[] = {
     {TextId::SettingsGeneratorAtStartup, Action::GeneratorStartup},
     {TextId::SettingsGeneratorReference, Action::GeneratorReference}, // GitHub #362: the automatic 1 kHz square.
+#if OPENOSC_BOARD == 706
+    {TextId::SettingsGeneratorKeepPowered, Action::GeneratorKeepPowered},
+#endif
     {TextId::Back, Action::Back},
 };
 // The battery display trim (GitHub #107), apart from the Status bar's choice of how it is shown.
@@ -229,7 +247,6 @@ constexpr SettingsPageDefinition pages[] = {
     page(TextId::PageDisplay, Page::Root, display),
     page(TextId::PageStatusBar, Page::Display, statusBar),
     page(TextId::PageAppearance, Page::Display, appearance),
-    page(TextId::PageTheme, Page::Appearance, theme),
     page(TextId::PageKeysAndTips, Page::Root, keysAndTips),
     page(TextId::PageScopeShortcuts, Page::KeysAndTips, scopeKeys),
     page(TextId::PageTooltips, Page::KeysAndTips, tooltips),
@@ -256,8 +273,12 @@ constexpr SettingsPageDefinition pages[] = {
     page(TextId::PageInterleaveOffset, Page::Calibration, interleave),
 };
 static_assert(sizeof pages / sizeof *pages == unsigned(Page::Count));
+#if defined(OPENOSC_LITE)
+static_assert(sizeof keyGuide / sizeof *keyGuide == KeyGuide::HoldMode + 1);
+#else
 static_assert(sizeof keyGuide / sizeof *keyGuide == KeyGuide::Rows + 1 &&
               unsigned(Action::GuideHoldMode) - unsigned(Action::GuideF1) + 1 == KeyGuide::Rows);
+#endif
 }
 const SettingsPageDefinition &SettingsMenu::definition(SettingsPage page) {
     return pages[unsigned(page)];

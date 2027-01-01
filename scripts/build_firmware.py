@@ -38,6 +38,7 @@ class EspTarget:
     key: str  # The ESP-IDF target name and the PlatformIO environment prefix.
     chip: str
     chip_id: int  # esp_chip_id_t in the image header.
+    partition_table: str = "partitions.csv"
 
     @property
     def app(self):
@@ -64,7 +65,9 @@ class EspTarget:
 
 ESP32C3 = EspTarget("esp32c3", "ESP32-C3", 0x0005)
 ESP32S3 = EspTarget("esp32s3", "ESP32-S3", 0x0009)
-ESP_TARGETS = (ESP32C3, ESP32S3)
+ESP32C6 = EspTarget("esp32c6", "ESP32-C6", 0x000D, "partitions_esp32c6.csv")
+ESP_TARGETS = (ESP32C3, ESP32S3)  # The release set.
+ALL_ESP_TARGETS = (*ESP_TARGETS, ESP32C6)  # The C6 is built only when --esp32-target names it.
 PANEL_ASSET = "openosc-panel.html.gz"
 PANEL_RELEASES = "https://github.com/Fyfar/openosc-panel/releases"
 PANEL_SIZE_LIMIT = 256 * 1024  # Maximum compressed bundle size in bytes.
@@ -133,8 +136,8 @@ def stage_panel(output, data):
             staged.replace(asset)
 
 
-def partitions():
-    with (ESP / "partitions.csv").open(encoding="ascii") as stream:
+def partitions(target):
+    with (ESP / target.partition_table).open(encoding="ascii") as stream:
         rows = csv.reader(line for line in stream if line.strip() and not line.lstrip().startswith("#"))
         return {row[0].strip(): (int(row[3], 0), int(row[4], 0)) for row in rows}
 
@@ -170,7 +173,7 @@ def esp_image(path, version, target):
 
 
 def package(target, build, version, *, panel=None):
-    layout = partitions()
+    layout = partitions(target)
     app_environment = target.app if panel is None else target.panel_app
     output = target.output(panel is not None)
     app = esp_image(build / app_environment / "firmware.bin", version, target)
@@ -305,7 +308,9 @@ def stage_release(version, esp_packages, release, *, esp_only=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--esp32-only", action="store_true",
-                        help="Build only the Wireless Module images. Add --release-dir to stage both ZIPs.")
+                        help="Build only the Wireless Module images. Add --release-dir to stage their ZIPs.")
+    parser.add_argument("--esp32-target", choices=[target.key for target in ALL_ESP_TARGETS],
+                        help="With --esp32-only, build only this Wireless Module target")
     parser.add_argument("--panel", action="store_true", help="Include the OpenOSC Panel bundle in the Wireless Module images")
     parser.add_argument("--panel-tag", help="Fetch a specific OpenOSC Panel release tag instead of latest")
     parser.add_argument("--release-dir", type=Path, help="Stage release assets here instead of build/releases/vX.Y.Z")
@@ -318,15 +323,18 @@ def main():
             parser.error("--panel-tag requires --panel")
         if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", options.panel_tag):
             parser.error("--panel-tag must be a release tag such as v0.31.0")
+    if options.esp32_target is not None and not options.esp32_only:
+        parser.error("--esp32-target requires --esp32-only")
+    targets = tuple(target for target in ALL_ESP_TARGETS if target.key == options.esp32_target) or ESP_TARGETS
     panel = None
     if options.panel:
         try:
-            panel = download_panel(ESP_TARGETS[0].output(panel=True), options.panel_tag)
+            panel = download_panel(targets[0].output(panel=True), options.panel_tag)
         except (OSError, HTTPException, ValueError) as error:
             parser.error(f"Cannot prepare the OpenOSC Panel release bundle. {error}")
-        for target in ESP_TARGETS[1:]:
+        for target in targets[1:]:
             stage_panel(target.output(panel=True), panel)
-    environments = [environment for target in ESP_TARGETS
+    environments = [environment for target in targets
                     for environment in (target.app if panel is None else target.panel_app, target.recovery)]
     for environment in environments:
         build = ESP_BUILD / environment
@@ -336,7 +344,7 @@ def main():
             (build / "CMakeCache.txt").unlink(missing_ok=True)
     command = ["pio", "run", "-d", str(ESP)] + [arg for environment in environments for arg in ("-e", environment)]
     subprocess.run(command, cwd=ROOT, check=True)
-    esp_packages = [(target, package(target, ESP_BUILD, version, panel=panel)) for target in ESP_TARGETS]
+    esp_packages = [(target, package(target, ESP_BUILD, version, panel=panel)) for target in targets]
     if options.esp32_only and options.release_dir is None:
         return
     release = options.release_dir or ROOT / "build/releases" / f"v{version}"

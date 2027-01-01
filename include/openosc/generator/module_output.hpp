@@ -13,8 +13,9 @@ namespace openosc::generator {
 // Run-mode changes only between frames: clockBusy() while one is on the wire (the change is refused
 // as Busy, nothing stopped), then the UART stops and starts again on the new PCLK1; a frame that was
 // waiting for its acknowledge goes again whole. The output is not switched off for it.
-// enabled() is what was asked (ON/OFF). Applied reports the last completed command: ZT706S waits
-// for a checksum acknowledge, VC152S completes on the last stop bit as in the factory firmware.
+// enabled() is what was asked (ON/OFF); applied what the module completed (also Off with no supply, unknown after reset, a
+// timeout, a stuck UART or while a frame is on its way): ZT706S waits for a checksum acknowledge,
+// VC152S completes on the last stop bit as in the factory firmware.
 // status(): Busy until completion, Ok, Timeout (no acknowledge after ModuleLink::Attempts),
 // HardwareError (UART did not start or finish). After a failure the latest requested state goes
 // again (ModuleRecovery: bounded rounds, a stuck UART started anew); ON or OFF asked again after a
@@ -34,15 +35,17 @@ public:
     // OFF whenever the module may not be off: ON asked, or not acknowledged as off (the boot, after
     // a timeout or a stuck UART) - so a failed OFF is tried again; not again while one is queued.
     void disable();
-    // ZT706S uses the idle module output for its reference (GitHub #230).
+    // ZT706S calibration reference (GitHub #230): the module drives the jack with 1 kHz, 50 %, 3.0 V
+    // while the user output is off and Scope allows it.
     // VC152S drives the separate PA6 contact at 1 kHz and 50 % duty whenever Scope allows it.
-    // After a supply cut, powered() restores the current policy once the module has started.
+    // Policy changes replace the queued idle frame. Recovery uses the latest request and policy.
+    // A confirmed reference reports the user's output as OFF.
     void reference(bool allowed);
-    // The DMM word without GeneratorControlBits may cut the module's supply: back in Scope the module
-    // gets the current OFF frame again instead of its power-up square (GitHub #572).
-    static constexpr uint16_t BootMs = 200; // Allow the module to start; an unacknowledged frame is retried.
-    void unpowered() { power_ = Power::Off; }
-    void powered(uint32_t now);
+    // DataAccess owns the supply bit. The UART must not drive an unpowered module.
+    bool powered() const { return power_ != Power::Off; }
+    bool starting() const { return power_ == Power::Starting; }
+    void powerDown();
+    void powerUp();
     void service();
     bool clockBusy() const { return !link_.suspendable(); }
     bool suspendForClock();
@@ -61,6 +64,9 @@ public:
     const Settings &settings() const { return settings_; }
     const OutputPlan &plan() const { return plan_; }
     // No DAC: no clock limit, no stream faults.
+#if defined(OPENOSC_LITE)
+    Snapshot snapshot() const { return {settings_, plan_, status(), requested_, 0, 0, OutputFault::None}; }
+#else
     Snapshot snapshot() const {
         return {settings_, plan_, status(), requested_, 0, 0, OutputFault::None, banks_.points(), banks_.source(), banks_.revision(), banks_.samples()};
     }
@@ -79,6 +85,7 @@ public:
     void abortArbitrary(const void *owner) { banks_.abort(owner); }
     bool holdsArbitrary(const void *owner) const { return banks_.holds(owner); }
     const uint16_t *arbitrarySamples() const { return banks_.samples(); } // points() codes; null: none.
+#endif
 
 private:
     bool start();
@@ -91,7 +98,9 @@ private:
     void planned(const ModuleWave::Frame &frame) { plan_ = {}; plan_.count = uint16_t(frame.timing.count); plan_.actualHz = frame.actualHz; }
     void completed();
     void failed(uint32_t now);
+#if !defined(OPENOSC_LITE)
     ArbitraryBanks banks_;
+#endif
     ModuleLink link_;
     ModuleRecovery recovery_;
     Settings settings_;
@@ -101,7 +110,7 @@ private:
     bool requested_ = false, running_ = false, portFailed_ = false, onWire_ = false;
     bool reference_ = false;
     enum class Power : uint8_t { Ready, Off, Starting };
-    Power power_ = Power::Ready;
-    uint16_t poweredAt_ = 0; // Low bits of the tick keep this state in the driver's existing padding.
+    Power power_ = Power::Ready; // DataAccess puts the module in Off at boot.
+    uint32_t poweredAt_ = 0;
 };
 } // namespace openosc::generator

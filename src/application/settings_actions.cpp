@@ -13,6 +13,7 @@ ui::SettingsProperties ApplicationController::settingsRows() const {
     const auto &d = calibrationDraft_;
     const auto &request = data_.scopeRequest();
     status.probeNumerator = request.probeNumerator[d.channel]; status.probeDenominator = request.probeDenominator[d.channel];
+    status.voltageProbe = !request.current(d.channel);
     status.spanKnown = data_.gainSpan(d.channel, d.range, d.referenceMillivolts / 1000.0, status.span);
     status.gainInForce = data_.gainInForce(d.channel, d.range);
     for (unsigned c = 0; c < 2; ++c) status.factoryGainHundredths[c] = uint16_t(std::lround(data_.factoryScaleGain(c) * 100));
@@ -180,7 +181,7 @@ void ApplicationController::settingsKeys(uint32_t keys, uint32_t now) {
     else utf8::copy(text, sizeof text, RunModeSwitch::describe(result.outcome));
     using Outcome = RunModeSwitch::Outcome;
     const auto kind = result.outcome == Outcome::Refused ? Tooltip::Unavailable :
-                      !RemoteClock::settled(result) ? Tooltip::Critical :
+                      !result.settled() ? Tooltip::Critical :
                       result.outcome == Outcome::Applied && overclocked ? Tooltip::Advisory : Tooltip::Done;
     view_.notify(kind, text, now);
 }
@@ -213,7 +214,8 @@ void ApplicationController::applySettings(const Preferences &chosen, uint32_t no
     prefs_.idle = chosen.idle;
     prefs_.generatorStartup = chosen.generatorStartup; // The confirmed state is already followed.
     prefs_.generatorReference = chosen.generatorReference;
-    data_.referenceOutput(prefs_.generatorReference);
+    prefs_.generatorKeepPowered = chosen.generatorKeepPowered;
+    data_.generatorPolicy(prefs_.generatorReference, prefs_.generatorKeepPowered);
     prefs_.panReverse = chosen.panReverse; prefs_.holdTime = chosen.holdTime;
     prefs_.scopeAdjustmentPopups = chosen.scopeAdjustmentPopups;
     prefs_.meterAdjustmentPopups = chosen.meterAdjustmentPopups;
@@ -221,6 +223,10 @@ void ApplicationController::applySettings(const Preferences &chosen, uint32_t no
     prefs_.menuLeftStep = chosen.menuLeftStep;
     // Menu contrast (GitHub #44): the next menu draw takes it; the open Settings page is redrawn after this.
     prefs_.menuContrast = chosen.menuContrast; view_.menuContrast(prefs_.menuContrast);
+#if defined(OPENOSC_LITE)
+    prefs_.scope.appearance.scheme = chosen.scope.appearance.scheme;
+    view_.scopeAppearance(prefs_.scope.appearance);
+#endif
     // Language: every view is built again in it (as a theme change does); the open Settings page is
     // redrawn after this, the instrument screen when Settings closes. Saved with the rest (changed()).
     if (chosen.language != prefs_.language) {

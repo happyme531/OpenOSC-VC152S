@@ -5,6 +5,7 @@
 namespace openosc {
 static_assert(KeyGestures::PressKeys == Keypad::AutoRange, "press: AUTO/RANGE only");
 static_assert(Keypad::RunStop < (1U << 16) && sizeof(KeyEvents) == 14, "every key in KeyEvents::Mask, no padding");
+static_assert((KeyEvents::HoldMode & Keypad::All) == 0, "synthetic gestures must not collide with physical keys");
 OPENOSC_GD32_HOT_CODE("service") KeyEvents KeyGestures::poll(uint32_t keys, uint32_t now) {
     KeyEvents events;
     uint32_t pressedNow = 0; // Keys whose debounced press began in this poll.
@@ -103,5 +104,16 @@ void KeyGestures::holdOnly(uint32_t bit, uint32_t now) {
     auto &b = buttons_[i];
     if (!b.down) return;
     b.armed = true; b.emitted = false; b.pressedAt = now; b.shortless = true;
+}
+void KeyGestures::take(uint32_t bits, uint32_t keys, uint32_t now) {
+    for (unsigned i = 0; i < sizeof buttons_ / sizeof *buttons_; ++i) {
+        if (!(bits & (1U << i))) continue;
+        auto &b = buttons_[i];
+        const bool pressed = keys & (1U << i);
+        if (b.candidate != pressed) { b.candidate = pressed; b.changedAt = now; }
+        if (!pressed && !b.down && now - b.changedAt >= DebounceMs) continue; // Its release is debounced: over.
+        b.down = true; // Not armed: poll() ends it DebounceMs after its last contact, without an event.
+        b.armed = b.qualified = false;
+    }
 }
 }

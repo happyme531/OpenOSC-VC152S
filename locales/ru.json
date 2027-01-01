@@ -63,6 +63,8 @@
         "face_ibm": "IBM",
         "face_mono": "Mono",
         "face_segment": "Сегментный",
+        "face_panaplex": "Panaplex",
+        "face_nixie": "Nixie",
         "palette_dark": "Тёмная",
         "palette_amber": "Янтарная",
         "palette_paper": "Бумага",
@@ -127,6 +129,21 @@
         "settings_display": "Экран",
         "settings_files_and_usb": "Файлы и USB",
         "settings_device": "Прибор",
+        "plugins": "Плагины",
+        "plugin_file": "Файл",
+        "plugin_autostart": "Автозапуск",
+        "plugin_start_at_boot": "Запускать при включении?",
+        "plugin_replace_startup": "Заменить плагин автозапуска?",
+        "plugin_clear_startup": "Отключить автозапуск?",
+        "plugin_enable_first": "Сначала включите плагин",
+        "plugin_enable": "Включить",
+        "plugin_disable": "Выключить",
+        "plugin_enable_title": "Включить плагин?",
+        "plugin_replace_title": "Остановить текущий плагин?",
+        "plugin_press_key": "Нажмите клавишу на самом приборе",
+        "plugin_none": "Нет файлов .OPL в {path}",
+        "plugin_output_off": "Сначала выключите выход генератора",
+        "plugin_truncated": "Показаны не все файлы плагинов",
         "settings_wireless_module": {
             "full": "Беспроводной модуль",
             "short": "Беспров. модуль"
@@ -185,7 +202,6 @@
             "short": "Критические"
         },
         "settings_reload_theme_json": "Перечитать JSON темы",
-        "settings_use_built_in_theme": "Встроенная тема",
         "settings_reload_settings_json": {
             "full": "Перечитать JSON настроек",
             "short": "Перечитать настройки"
@@ -238,6 +254,7 @@
             "full": "Генератор при включении",
             "short": "Генератор при старте"
         },
+        "settings_generator_keep_powered": "Оставлять модуль включённым",
         "settings_generator_reference": "Опорный сигнал 1 kHz",
         "settings_battery_gain": {
             "full": "Коэффициент батареи",
@@ -346,8 +363,6 @@
         "shortcut_cursor_settings": "Настройки курсоров",
         "shortcut_measurements": "Измерения",
         "shortcut_acquisition": "Сбор данных",
-        "usb_auto_only": "Авто (только {mhz} MHz)",
-        "usb_enabled_only": "Вкл (только {mhz} MHz)",
         "disabled": "Выключен",
         "enabled": "Включён",
         "auto": "Авто",
@@ -368,14 +383,8 @@
         "measuring": "Измерение...",
         "not_measured": "Не измерено",
         "adc_codes": "{value} ед. АЦП",
-        "usb_off_at": "{mode}, выкл. при {mhz}",
         "usb_off_on_hsi": "{mode}, выкл. на HSI",
-        "theme_built_in": "Тема: встроенная",
-        "theme_custom": "Тема: свой JSON",
-        "header_performance": {
-            "full": "Данные USB только при 200 MHz, без перезапуска",
-            "short": "USB только при 200 MHz"
-        },
+        "header_performance": "Применяется без перезапуска",
         "header_power": {
             "full": "USB и включённый выход блокируют автовыключение",
             "short": "USB/выход блокируют автовыкл."
@@ -511,6 +520,7 @@
         "msg_not_enough_memory_for_the_session_list": "Недостаточно памяти для списка сеансов",
         "msg_cannot_open_session": "Не удалось открыть сеанс",
         "msg_cannot_delete_session": "Не удалось удалить сеанс",
+        "msg_cannot_delete_file": "Не удалось удалить файл",
         "msg_delete_this_session": "УДАЛИТЬ СЕАНС?",
         "msg_delete_selected_session": "Удалить выбранный сеанс",
         "msg_open": "Открыть",
@@ -595,6 +605,7 @@
         "msg_bode_stop_must_be_above_start": "Боде: «Стоп» должен быть выше «Старт»",
         "msg_generator_state_unconfirmed_set_output_in_gen": "Состояние генератора не подтверждено: задайте выход в GEN",
         "msg_bode_cannot_start": "Боде: запуск невозможен",
+        "msg_needs_voltage_probe": "Не для токового щупа: выберите Тип Напряжение",
         "msg_bode_no_csv_while_shutting_down": "Боде: CSV недоступен при выключении",
         "msg_bode_a_csv_is_being_saved": "Боде: идёт сохранение CSV",
         "msg_bode_nothing_finished_to_save": "Боде: нечего сохранять",
@@ -906,6 +917,9 @@
         "channel": "Канал",
         "coupling": "Связь",
         "probe": "Щуп",
+        "probe_type": "Тип",
+        "probe_voltage": "Напряжение",
+        "probe_current": "Ток",
         "scale_per_division": "Масштаб / дел",
         "analog_zero": "Аналоговый ноль",
         "invert": "Инверсия",
@@ -996,6 +1010,7 @@
         "trigger_pretrigger": "Предзапуск",
         "trigger_center": "Запуск по центру",
         "trigger_noise_reject": "Подавление шума",
+        "trigger_holdoff": "Удержание",
         "trigger_low_level": "Нижний уровень",
         "trigger_time": "Время",
         "trigger_lower_limit": "Нижняя граница",
@@ -1128,6 +1143,12 @@
         "meter_reset_statistics": "Сброс статистики",
         "meter_csv_logging": "Запись CSV",
         "meter_session_log": "Журнал сеанса",
+        "meter_temperature_sensor": "Датчик",
+        "meter_lead_resistance": "Сопротивление щупов",
+        "meter_temperature_offset": {
+            "full": "Поправка температуры",
+            "short": "Поправка темп."
+        },
         "meter_thermocouple_type": "Тип термопары",
         "meter_junction_source": {
             "full": "Источник холодного спая",
@@ -1206,6 +1227,10 @@
         "voltage_warning_ac": "Порог AC",
         "voltage_warning_color": "Цвет показаний",
         "voltage_warning_notice": "Знак опасности от порога и выше",
+        "meter_current_clamp": "Токовые клещи",
+        "meter_dbm_reference": "Опорное R для dBm",
+        "meter_dbm_custom": {"full": "Пользовательское R для dBm", "short": "Польз. R для dBm"},
+        "meter_dbm_custom_choice": {"full": "Пользовательское", "short": "Польз."},
         "current_loop_row": "Петля 4-20 мА",
         "current_loop_zero_row": "Петля 0-20 мА",
         "current_loop_title": "ПЕТЛЯ 4-20 мА",
@@ -1596,6 +1621,7 @@
         "controls_math_coupling": "Связь MATH",
         "controls_capture_reference": "Записать опорный CH{channel}",
         "controls_clear": {
+            "lite": "Очистить историю",
             "full": "Очистить историю и опорный",
             "short": "Очистить историю"
         },
@@ -1795,6 +1821,7 @@
         "decoder_threshold": "Порог {pair}",
         "decoder_hysteresis": "Гистерезис",
         "decoder_hysteresis_mv": "Гистерезис mV",
+        "decoder_hysteresis_ma": "Гистерезис mA",
         "decoder_min_pulse": "Мин. импульс",
         "decoder_detect_baud": "Определить скорость",
         "decoder_point": "точка {point}",
@@ -1821,7 +1848,9 @@
         "decoder_inverted_idle_low": "Инверсный (покой низкий)",
         "decoder_normal_idle_high": "Прямой (покой высокий)",
         "decoder_manual_millivolts": "Вручную (mV)",
+        "decoder_manual_milliamperes": "Вручную (mA)",
         "decoder_auto_floor": "Авто ({percent} %, мин {volts} V)",
+        "decoder_auto_floor_amperes": "Авто ({percent} %, мин {amperes} A)",
         "decoder_auto_swing": "Авто ({percent} % размаха)",
         "decoder_live_refused": "Постоянный режим пока недоступен: По записи",
         "decode_decoding_record": "Декодирование записи...",
@@ -1833,6 +1862,7 @@
         "decode_channel_off": "Канал источника выключен или не записан",
         "decode_bit_time": "Длительность бита вне диапазона при этой Fs",
         "decode_unsupported": "Не декодируется этой прошивкой",
+        "decode_probe_types": "Линии в V и A: выберите один Тип на CH1 и CH2",
         "decode_coupling": "Источник со связью AC: включите DC на CH1 и CH2",
         "gain_apply_to_tip": "Подайте {volts} на щуп CH{channel}",
         "gain_cell": "Ячейка",
@@ -2082,6 +2112,70 @@
         "plot_math_period": {
             "full": "MATH: нужен период сети на экране",
             "short": "MATH: увеличьте время/дел"
-        }
+        },
+        "qc_statistics": "Статистика",
+        "qc_parts": "Детали",
+        "qc_mean": "Среднее",
+        "qc_no_parts": "Деталей ещё нет",
+        "qc_all_parts": "Все детали",
+        "qc_last_parts": "Последние {count} деталей",
+        "qc_few_parts": {
+            "full": "Меньше 30 деталей: Cp/Cpk приблизительно",
+            "short": "< 30 деталей: приблизительно"
+        },
+        "qc_cpk_on_screen": "Cpk на DMM",
+        "qc_sigma": "σ",
+        "qc_verdict_good": "Узко и по центру: отлично",
+        "qc_verdict_near_upper": "Разброс в норме, но близко к верхней границе",
+        "qc_verdict_near_lower": "Разброс в норме, но близко к нижней границе",
+        "qc_verdict_fail_upper": "Разброс в норме, слишком близко к верхней границе: будет брак",
+        "qc_verdict_fail_lower": "Разброс в норме, слишком близко к нижней границе: будет брак",
+        "qc_verdict_tight": "Разброс едва укладывается: мало запаса",
+        "qc_verdict_tight_off": "Разброс едва укладывается и смещён: будет брак",
+        "qc_verdict_wide": "Разброс слишком велик: будет брак",
+        "qc_verdict_none": "Пока мало разброса для Cp/Cpk",
+        "qc_readings": "Показания",
+        "qc_no_readings": "Показаний ещё нет",
+        "qc_all_readings": "Все показания",
+        "qc_last_readings": "Последние {count} показаний",
+        "qc_few_readings": {
+            "full": "Меньше 30 показаний: Cp/Cpk приблизительно",
+            "short": "< 30 показаний: приблизительно"
+        },
+        "qc_verdict_fail_upper_readings": "Разброс в норме, слишком близко к верхней границе: показания вне пределов",
+        "qc_verdict_fail_lower_readings": "Разброс в норме, слишком близко к нижней границе: показания вне пределов",
+        "qc_verdict_tight_off_readings": "Разброс едва укладывается и смещён: показания вне пределов",
+        "qc_verdict_wide_readings": "Разброс слишком велик: показания вне пределов",
+        "theme_built_in_row": "Встроенная",
+        "theme_active": "Активна",
+        "msg_not_a_theme": "Не тема",
+        "theme_save_colors": "Сохранить цвета как тему",
+        "msg_theme_saved_as": "Сохранено: {name}",
+        "msg_cannot_save_theme": "Тема не сохранена",
+        "theme_keep": "Оставить",
+        "msg_theme_applied": "Тема применена",
+        "themes_loading": "Загрузка тем",
+        "theme_delete_title": "Удалить тему",
+        "msg_theme_deleted": "Тема удалена",
+        "msg_cannot_delete_theme": "Тема не удалена",
+        "msg_themes_truncated": "Показано тем: {shown} из {total}",
+        "channel_filter": "Фильтр",
+        "channel_filter_hint": "Меняет луч и его экранные измерения. Запуск, FFT, MATH и сохранённые записи остаются без фильтра.",
+        "controls_filter_details": "Подробности фильтра",
+        "channel_filter_cutoff_title": "CH{channel} частота среза",
+        "channel_filter_range": "Срез: от 10 Гц до 50 МГц",
+        "keypad_enter": "Ввод",
+        "plot_filter_cutoff": {
+            "full": "CH{channel} без фильтра: мала частота выборки",
+            "short": "CH{channel} без фильтра: мала fs"
+        },
+        "plot_filter_period": {
+            "full": "CH{channel} без фильтра: нужен период сети на экране",
+            "short": "CH{channel} без фильтра: увеличьте время/дел"
+        },
+        "companion_beeper_group": "Зуммер",
+        "companion_beeper_title": "ЗУММЕР",
+        "companion_beeper_pitch": "Высота тона",
+        "companion_beeper_test": "Пробный сигнал"
     }
 }

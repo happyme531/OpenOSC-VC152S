@@ -110,11 +110,28 @@ inline const Language *fromAcceptLanguage(httpd_req_t *req) {
     return nullptr;
 }
 
+// The language picked with the selector, or nullptr while the pages follow the browser.
+inline const Language *chosenLanguage(httpd_req_t *req) {
+    if (const auto *language = fromStorage()) return language;
+    return fromCookie(req);
+}
+
 inline const Language &requestLanguage(httpd_req_t *req) {
-    if (const auto *language = fromStorage()) return *language;
-    if (const auto *language = fromCookie(req)) return *language;
+    if (const auto *language = chosenLanguage(req)) return *language;
     if (const auto *language = fromAcceptLanguage(req)) return *language;
     return Languages[0];
+}
+
+// The chosen language for the OpenOSC Panel that the module serves: {"language":"de"}. An empty tag leaves the Panel
+// in the language of the browser, as these pages are.
+inline esp_err_t sendChosenLanguage(httpd_req_t *req) {
+    const auto *language = chosenLanguage(req);
+    char body[32];
+    const int size = std::snprintf(body, sizeof body, "{\"language\":\"%s\"}", language ? language->tag : "");
+    if (size < 0 || size >= int(sizeof body)) return ESP_FAIL;
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, body, size);
 }
 
 inline esp_err_t selector(httpd_req_t *req, const Language &current) {
@@ -175,8 +192,8 @@ inline constexpr char Runtime[] = R"html(
   if (!Object.keys(dict).length) return;
   const skipped = new Set(['SCRIPT', 'STYLE', 'TEXTAREA']);
   const written = new WeakMap();
-  // The pages name their chip (ESP32-C3 or ESP32-S3); the dictionaries write it as {chip}.
-  const chipName = /ESP32-(?:C3|S3)/;
+  // The pages name their chip (ESP32-C3, ESP32-S3 or ESP32-C6); the dictionaries write it as {chip}.
+  const chipName = /ESP32-(?:C3|S3|C6)/;
   const lookup = text => {
     const original = text.trim();
     if (!original) return null;

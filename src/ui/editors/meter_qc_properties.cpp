@@ -1,30 +1,49 @@
 #include "openosc/ui/editors/meter_qc_properties.hpp"
+#include "openosc/board/current.hpp"
 #include "openosc/i18n/text.hpp"
 #include "openosc/i18n/utf8.hpp"
-#include "openosc/measurement/meter_function.hpp"
+#include "openosc/ui/format/meter.hpp"
 #include "openosc/ui/format/qc_text.hpp"
 #include <cstdio>
 
 namespace openosc::ui {
 using Row = MeterQcProperties::Row;
-// The shown order: the method's own rows after the method, the same place in both. Results (the PASS and FAIL
-// counts) only while the check is on: with it off the row said nothing ("QC check: Off").
-unsigned MeterQcProperties::count() const { return settings_.enabled ? 8 : 7; }
-Row MeterQcProperties::row(unsigned index) const {
-    static constexpr Row tolerance[] = {Row::Method, Row::Nominal, Row::Tolerance, Row::Beep, Row::Display, Row::Results, Row::Reset, Row::Files};
-    static constexpr Row limits[] = {Row::Method, Row::Low, Row::High, Row::Beep, Row::Display, Row::Results, Row::Reset, Row::Files};
-    if (index >= count()) return Row::Count;
-    if (!settings_.enabled && index >= 5) ++index; // Past Results.
-    return settings_.mode == dmm::QcMode::Limits ? limits[index] : tolerance[index];
+// The rows show in the order of Row: the method's own rows after the method, the same place in both. Results (the
+// PASS and FAIL counts) and Statistics only while the check is on: with it off they said nothing ("QC check: Off").
+// Beep only where the board has tones.
+bool MeterQcProperties::shown(Row row) const {
+    switch (row) {
+    case Row::Nominal: case Row::Tolerance: return settings_.mode != dmm::QcMode::Limits;
+    case Row::Low: case Row::High: return settings_.mode == dmm::QcMode::Limits;
+    case Row::Beep: return board::Current::Features.diodeTones;
+    case Row::Results: case Row::Statistics: return settings_.enabled;
+    default: return true;
+    }
 }
-unsigned MeterQcProperties::index(Row wanted) const {
-    for (unsigned i = 0; i < count(); ++i) if (row(i) == wanted) return i;
-    return 0;
+unsigned MeterQcProperties::count() const {
+    unsigned rows = 0;
+    for (unsigned i = 0; i < unsigned(Row::Count); ++i) rows += shown(Row(i));
+    return rows;
+}
+Row MeterQcProperties::row(unsigned index) const {
+    unsigned before = 0;
+    for (unsigned i = 0; i < unsigned(Row::Count); ++i) {
+        if (!shown(Row(i))) continue;
+        if (before == index) return Row(i);
+        ++before;
+    }
+    return Row::Count;
+}
+unsigned MeterQcProperties::index(Row wanted) const { // 0 for a row that is not shown.
+    if (wanted == Row::Count || !shown(wanted)) return 0;
+    unsigned before = 0;
+    for (unsigned i = 0; i < unsigned(wanted); ++i) before += shown(Row(i));
+    return before;
 }
 // "QC check", with the function the limits are for once there is one ("QC check: Resistance").
 const char *MeterQcProperties::title() const {
     if (settings_.function == dmm::Function::Unknown || unsigned(settings_.function) >= MeterFunctionCount) return tr(TextId::QcTitle);
-    std::snprintf(title_, sizeof title_, "%s: %s", tr(TextId::QcTitle), tr(MeterFunctions[unsigned(settings_.function)].name));
+    std::snprintf(title_, sizeof title_, "%s: %s", tr(TextId::QcTitle), MeterText::functionName(settings_.function, sensor_));
     return title_;
 }
 const char *MeterQcProperties::notice() const {
@@ -35,7 +54,7 @@ const char *MeterQcProperties::notice() const {
 }
 PropertyKind MeterQcProperties::kind(unsigned index) const {
     switch (row(index)) {
-    case Row::Beep: return PropertyKind::Toggle;
+    case Row::Beep: case Row::CpkOnScreen: return PropertyKind::Toggle;
     case Row::Display: case Row::Method: case Row::Tolerance: return PropertyKind::Choice;
     case Row::Results: return PropertyKind::Info;
     default: return PropertyKind::Action;
@@ -48,12 +67,19 @@ TextId MeterQcProperties::nameId(unsigned index) const {
     case Row::Tolerance: return TextId::QcTolerance;
     case Row::Low: return TextId::QcLow;
     case Row::High: return TextId::QcHigh;
-    case Row::Beep: return TextId::QcBeep;
+    case Row::Beep: return settings_.beep && tonesSilent_ ? TextId::Count : TextId::QcBeep; // Count: name() builds it.
     case Row::Display: return TextId::AnalyzeDisplay;
+    case Row::CpkOnScreen: return TextId::QcCpkOnScreen;
     case Row::Results: return TextId::QcResults;
+    case Row::Statistics: return TextId::QcStatistics;
     case Row::Reset: return TextId::QcReset;
     default: return TextId::QcFiles;
     }
+}
+// "Beep: No module": in the name, since a switch stands in the value's place (PropertyRows).
+void MeterQcProperties::name(unsigned index, char *output, size_t capacity) const {
+    if (nameId(index) != TextId::Count) PropertyList::name(index, output, capacity);
+    else std::snprintf(output, capacity, "%s: %s", tr(TextId::QcBeep), tr(TextId::MeterTonesNoModule));
 }
 void MeterQcProperties::value(unsigned index, char *output, size_t capacity) const {
     if (!capacity) return;
@@ -73,13 +99,13 @@ void MeterQcProperties::value(unsigned index, char *output, size_t capacity) con
     case Row::Results:
         std::snprintf(output, capacity, "%s %lu  %s %lu", tr(TextId::QcPass), (unsigned long)passes_, tr(TextId::QcFail), (unsigned long)fails_);
         break;
-    case Row::Beep: case Row::Display: case Row::Method: case Row::Tolerance: PropertyList::value(index, output, capacity); break;
+    case Row::Beep: case Row::CpkOnScreen: case Row::Display: case Row::Method: case Row::Tolerance: PropertyList::value(index, output, capacity); break;
     default: output[0] = 0; break;
     }
 }
 unsigned MeterQcProperties::options(unsigned index) const {
     switch (row(index)) {
-    case Row::Beep: case Row::Display: return 2;
+    case Row::Beep: case Row::CpkOnScreen: case Row::Display: return 2;
     case Row::Method: return unsigned(dmm::QcMode::Count);
     case Row::Tolerance: return dmm::QcSettings::ToleranceCount;
     default: return 0;
@@ -88,6 +114,7 @@ unsigned MeterQcProperties::options(unsigned index) const {
 unsigned MeterQcProperties::option(unsigned index) const {
     switch (row(index)) {
     case Row::Beep: return settings_.beep;
+    case Row::CpkOnScreen: return settings_.cpkOnScreen;
     case Row::Display: return settings_.directional;
     case Row::Method: return unsigned(settings_.mode);
     case Row::Tolerance:
@@ -116,6 +143,7 @@ bool MeterQcProperties::choose(unsigned index, unsigned choice) {
     switch (row(index)) {
     case Row::Display: settings_.directional = choice != 0; return true;
     case Row::Beep: settings_.beep = choice != 0; return true;
+    case Row::CpkOnScreen: settings_.cpkOnScreen = choice != 0; return true;
     case Row::Method:
         if (choice >= unsigned(dmm::QcMode::Count)) return false;
         settings_.mode = dmm::QcMode(choice);

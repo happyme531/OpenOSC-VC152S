@@ -10,6 +10,7 @@
 #include "openosc/decode/protocols/crsf.hpp"
 #include "openosc/decode/protocols/dcf77.hpp"
 #include "openosc/decode/protocols/sdi12.hpp"
+#include "openosc/decode/protocols/midi.hpp"
 #include "openosc/decode/protocols/dshot.hpp"
 #include "openosc/decode/protocols/ws2812.hpp"
 #include "openosc/decode/protocols/ir.hpp"
@@ -17,6 +18,7 @@
 #include "openosc/decode/protocols/swd.hpp"
 #include "openosc/decode/protocols/cjtag.hpp"
 #include "openosc/decode/protocols/types.hpp"
+#include "openosc/decode/plugin_source.hpp"
 #include "openosc/decode/table_text.hpp"
 #include <cstring>
 
@@ -49,7 +51,7 @@ constexpr const char *FlagName[16] = {"OPEN", "CUT", "CONT", "GLITCH", "AMBIGUOU
                                       "PARITY", "CHECK_FAILED", "NOT_CHECKED", "NO_ACK", "STUFF", "SYNC",
                                       "LEN_UNKNOWN", "NOTE"};
 constexpr const char *StatusNames[] = {"idle", "decoding", "done", "cancelled", "no_scale", "out_of_range",
-                                       "channel_off", "unsupported", "timing", "ac_coupled"};
+                                       "channel_off", "unsupported", "timing", "ac_coupled", "probe_types"};
 // The I2C summary in aux (i2c.cpp) and the LIN checksum model bits (lin.cpp), as documented in
 // docs/SCOPE_PROTOCOL_DECODERS_PROTOCOLS.md §4.3.
 constexpr uint32_t I2cRead = 1u << 0, I2cTenBit = 1u << 1, I2cAddressNack = 1u << 2, I2cBeganSr = 1u << 3,
@@ -101,6 +103,10 @@ const char *kindName(uint8_t kind) {
     case Sdi12Response: return "sdi12_response";
     case Sdi12Break: return "sdi12_break";
     case Sdi12Fragment: return "sdi12_fragment";
+    case MidiMessage: return "midi_message";
+    case MidiRealtime: return "midi_realtime";
+    case MidiSysex: return "midi_sysex";
+    case MidiFragment: return "midi_fragment";
     case SwdFrame: return "swd_frame";
     case SwdFragment: return "swd_fragment";
     case CjtagScan: return "cjtag_scan";
@@ -108,6 +114,7 @@ const char *kindName(uint8_t kind) {
     case I3cMessage: return "i3c_message"; // The kind column names its type (i3cKind).
     case I3cHdr: return "i3c_hdr";
     case I3cFragment: return "i3c_fragment";
+    case PluginPacket: return "plugin_packet";
     default: return nullptr;
     }
 }
@@ -132,7 +139,9 @@ const char *i3cParity(const DecodeEvent &e) {
     return !I3cDecoder::read(e) && e.count && t != I3cDecoder::Legacy && t != I3cDecoder::HotJoin ? "t_bit_odd_parity" : nullptr;
 }
 bool sdi12Message(const DecodeEvent &e) { return e.kind == Sdi12Command || e.kind == Sdi12Response; }
-bool grouped(const DecodeEvent &e) { return (protocolOf(e.kind) >= 1 && protocolOf(e.kind) <= 4) || protocolOf(e.kind) >= 6; }
+bool grouped(const DecodeEvent &e) { // A plugin packet's aux is all its own flags.
+    return e.kind != PluginPacket && ((protocolOf(e.kind) >= 1 && protocolOf(e.kind) <= 4) || protocolOf(e.kind) >= 6);
+}
 // A 1-Wire transaction whose ROM command was received; its ROM code (the eight bytes after Read ROM or
 // Match ROM, in the first segment) with the CRC compared.
 bool oneWireCommand(const DecodeEvent &e) { return e.kind == OneWireTransaction && OneWireDecoder::hasCommand(e); }
@@ -189,7 +198,7 @@ bool DecodeCsvStream::begin(const ResultSet &set, const CsvContext &context) {
     end();
     error_ = Error::None;
     errorEvent_ = 0;
-    if (set.protocol() == Protocol::Off || unsigned(set.protocol()) >= unsigned(Protocol::Count)) error_ = Error::Protocol;
+    if (!Protocols::available(set.protocol()) && set.protocol() != Protocol::Plugin) error_ = Error::Protocol;
     else if (!set.key().valid) error_ = Error::Record;
     else if (set.status == DecodeStatus::Idle || set.status == DecodeStatus::Decoding ||
              unsigned(set.status) >= sizeof StatusNames / sizeof *StatusNames) error_ = Error::Unfinished;
@@ -204,6 +213,7 @@ bool DecodeCsvStream::begin(const ResultSet &set, const CsvContext &context) {
         lines_[i].thresholdMv = l.thresholdMv;
         lines_[i].hysteresisMv = l.hysteresisMv;
         lines_[i].hysteresisAuto = l.hysteresisAuto;
+        lines_[i].probe = l.probe;
     }
     for (unsigned i = 0; error_ == Error::None && i < set.count(); ++i)
         if (!readable(set, i, set.protocol())) { error_ = Error::Descriptor; errorEvent_ = i; }
@@ -318,7 +328,7 @@ bool DecodeCsvStream::metadata() {
     const ResultSet &s = *set_;
     const auto &key = s.key();
     enum : uint16_t {
-        Format, Firmware, ProtocolLine, StatusLine, Generation, Sequence, Timestamp, Origin, Samples, Fingerprint,
+        Format, Firmware, ProtocolLine, PluginLine, StatusLine, Generation, Sequence, Timestamp, Origin, Samples, Fingerprint,
         SettingsHash, FsNumerator, FsDenominator, FsHz, Reference, Trigger, Window, Events, Lost, Dropped, Overflows,
         Clipped, Glitches, Skipped, Processed, Decoded, LineItems};
     switch (item_) {
@@ -335,6 +345,12 @@ bool DecodeCsvStream::metadata() {
         element_ = 0;
         break;
     case ProtocolLine: keyLine("protocol"); put(Protocols::key(s.protocol())); put("\r\n"); break;
+    case PluginLine: // At most 23 characters of printable ASCII, a backslash doubled: within a chunk.
+        if (s.protocol() != Protocol::Plugin) break;
+        keyLine("plugin");
+        for (const char *c = PluginSource::name(s); *c; ++c) escaped(uint8_t(*c), false);
+        put("\r\n");
+        break;
     case StatusLine: keyLine("decode_status"); put(StatusNames[unsigned(s.status)]); put("\r\n"); break;
     case Generation: keyLine("record_generation"); integer(key.generation); put("\r\n"); break;
     case Sequence: keyLine("record_sequence"); integer(key.sequence); put("\r\n"); break;
@@ -375,10 +391,11 @@ bool DecodeCsvStream::metadata() {
         if (line >= lineCount_) return false;
         const auto &l = lines_[line];
         static constexpr const char *Keys[] = {"_role", "_channel", "_threshold_mv", "_hysteresis_mv", "_hysteresis_mode"};
+        static constexpr const char *Amperes[] = {"_threshold_ma", "_hysteresis_ma"}; // A current probe's line.
         if (part >= 2 && !l.threshold) break;
         put("# line");
         integer(line + 1);
-        put(Keys[part]);
+        put(l.probe == scope::ProbeKind::Current && (part == 2 || part == 3) ? Amperes[part - 2] : Keys[part]);
         put('=');
         if (part == 0) for (const char *c = l.role; *c; ++c) escaped(uint8_t(*c), false);
         else if (part == 1) { put("CH"); integer(l.channel + 1u); }
@@ -459,7 +476,7 @@ bool DecodeCsvStream::simple(unsigned column, const DecodeEvent &e) {
     case TimeRef: put(trigger_ ? "trigger" : "start"); break;
     case ProtocolName: put(Protocols::key(set_->protocol())); break;
     case KindName: put(i3c ? i3cKind(e) : kindName(e.kind)); break;
-    case Status: put(TableText::code(e)); break;
+    case Status: put(e.kind == MidiSysex ? TableText::code(*set_, event_) : TableText::code(e)); break;
     case FlagsHex: hex(e.flags, 4); break;
     case IdHex:
         if (i2c) hex(e.field, e.aux & I2cTenBit ? 3 : 2);
@@ -472,6 +489,7 @@ bool DecodeCsvStream::simple(unsigned column, const DecodeEvent &e) {
         else if (e.kind == MavlinkFrame) hex(MavlinkDecoder::messageId(e), MavlinkDecoder::v2(e) ? 6 : 2); // The message ID.
         else if (e.kind == CrsfFrame) hex(CrsfDecoder::type(e), 2); // The frame type.
         else if (sdi12Message(e)) hex(uint8_t(Sdi12Decoder::address(e)), 2); // The address character.
+        else if (e.kind == MidiMessage || e.kind == MidiRealtime || e.kind == MidiSysex) hex(MidiDecoder::status(e), 2); // The status.
         else if (e.kind == DshotFrame) hex(DshotDecoder::throttle(e), 3); // The throttle value.
         else if (e.kind == DshotTelemetry) hex(DshotDecoder::value12(e), 3); // The 12-bit reply value.
         else if (e.kind == Ws2812Pixel) hex(Ws2812Decoder::led(e), 4); // The LED number.
@@ -479,7 +497,7 @@ bool DecodeCsvStream::simple(unsigned column, const DecodeEvent &e) {
         else if (e.kind == IrRc5Frame || (e.kind == IrRc6Frame && !IrDecoder::rc6Mode(e))) hex(IrDecoder::address(e), 2);
         else if (mdioWhole(e)) hex(MdioDecoder::phy(e), 2); // The PHY address.
         else if (e.kind == SwdFrame) hex((SwdDecoder::apnDP(e) ? 0x10u : 0u) | SwdDecoder::address(e), 2);
-        else if (e.kind == CjtagScan || e.kind == CjtagLink) hex(e.field, 8); // The fields of cjtag.hpp.
+        else if (e.kind == CjtagScan || e.kind == CjtagLink || e.kind == PluginPacket) hex(e.field, 8); // The fields of cjtag.hpp; a plugin's value.
         else if (e.kind == Dcf77Frame && Dcf77Decoder::hasHour(e) && Dcf77Decoder::hasMinute(e)) {
             const unsigned h = Dcf77Decoder::hour(e), m = Dcf77Decoder::minute(e);
             hex(((h / 10u) << 12) | ((h % 10u) << 8) | ((m / 10u) << 4) | (m % 10u), 4); // BCD HHMM.
@@ -494,6 +512,7 @@ bool DecodeCsvStream::simple(unsigned column, const DecodeEvent &e) {
         else if (e.kind == MavlinkFrame) integer(MavlinkDecoder::v2(e) ? 24 : 8);
         else if (e.kind == CrsfFrame) integer(8);
         else if (sdi12Message(e)) integer(7);
+        else if (e.kind == MidiMessage || e.kind == MidiRealtime || e.kind == MidiSysex) integer(8);
         else if (e.kind == DshotFrame) integer(11);
         else if (e.kind == DshotTelemetry) integer(12);
         else if (e.kind == Ws2812Pixel) integer(16);
@@ -502,7 +521,7 @@ bool DecodeCsvStream::simple(unsigned column, const DecodeEvent &e) {
         else if (e.kind == IrRc6Frame && !IrDecoder::rc6Mode(e)) integer(8);
         else if (mdioWhole(e)) integer(5);
         else if (e.kind == SwdFrame) integer(5);
-        else if (e.kind == CjtagScan || e.kind == CjtagLink) integer(32);
+        else if (e.kind == CjtagScan || e.kind == CjtagLink || e.kind == PluginPacket) integer(32);
         else if (e.kind == Dcf77Frame && Dcf77Decoder::hasHour(e) && Dcf77Decoder::hasMinute(e)) integer(16);
         break;
     case LinPid: if (linPid(e)) hex(e.field & 0xFFu, 2); break;

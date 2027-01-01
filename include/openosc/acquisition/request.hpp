@@ -1,6 +1,7 @@
 #pragma once
 #include "openosc/acquisition/analysis.hpp"
 #include "openosc/acquisition/frontend.hpp"
+#include "openosc/acquisition/probe_attenuation.hpp"
 #include "openosc/acquisition/record_depths.hpp"
 
 namespace openosc {
@@ -10,7 +11,13 @@ struct ScopeRequest {
     uint64_t timebaseNs = 1000000;
     // Record memory: total 8-bit points of the enabled channels (RecordBudget), not per channel.
     uint32_t recordPoints = scope::RecordBudget::Default;
-    uint32_t probeNumerator[2] = {1, 1}, probeDenominator[2] = {1, 1};
+    // Ratios of ProbeAttenuation's range. 16 bits keep a request at 80 bytes: the Bode session has two in
+    // ITCM, which is nearly full.
+    uint16_t probeNumerator[2] = {1, 1}, probeDenominator[2] = {1, 1};
+#if !defined(OPENOSC_LITE)
+    scope::ProbeRatio otherProbe[2];
+#endif
+    scope::ProbeKind probeKind[2] = {scope::ProbeKind::Voltage, scope::ProbeKind::Voltage};
     bool rollAuto=true;
     bool longerRecord = true;
     // A qualified trigger needs a bounded record with the history around its candidate.
@@ -29,6 +36,27 @@ struct ScopeRequest {
         followChannels();
         return true;
     }
+    // A current probe on `channel`: its readings are amperes, so the voltage-only tools (Bode, gain
+    // calibration and match) refuse it.
+    bool current(unsigned channel) const { return channel < 2 && probeKind[channel] == scope::ProbeKind::Current; }
+    bool voltageOnly() const { return !current(0) && !current(1); } // Both channels: Bode, gain match.
+#if !defined(OPENOSC_LITE)
+    // Panel and SCPI share the two ratios. Only the first switch (also after loading an older
+    // file) uses a matching preset or the new type's first preset.
+    void setProbeKind(unsigned channel, scope::ProbeKind kind) {
+        if (channel > 1 || kind >= scope::ProbeKind::Count || kind == probeKind[channel]) return;
+        const auto next = otherProbe[channel];
+        otherProbe[channel] = {probeNumerator[channel], probeDenominator[channel]};
+        probeKind[channel] = kind;
+        if (next.numerator) {
+            probeNumerator[channel] = next.numerator;
+            probeDenominator[channel] = next.denominator;
+        } else if (scope::ProbeAttenuation::index(kind, probeNumerator[channel], probeDenominator[channel]) == scope::ProbeAttenuation::count(kind)) {
+            probeNumerator[channel] = uint16_t(scope::ProbeAttenuation::values(kind)[0]);
+            probeDenominator[channel] = 1;
+        }
+    }
+#endif
     void followChannels() {
         const unsigned source = unsigned(trigger.channel);
         if (source < 2 && !frontend.enabled[source] && frontend.enabled[source ^ 1]) trigger.channel = scope::Channel(source ^ 1);
@@ -40,8 +68,15 @@ struct ScopeRequest {
         for (unsigned c = 0; c < 2; ++c)
             if (frontend.range[c] != other.frontend.range[c] || frontend.position[c] != other.frontend.position[c] ||
                 frontend.coupling[c] != other.frontend.coupling[c] || frontend.enabled[c] != other.frontend.enabled[c] ||
-                probeNumerator[c] != other.probeNumerator[c] || probeDenominator[c] != other.probeDenominator[c]) return false;
+                probeNumerator[c] != other.probeNumerator[c] || probeDenominator[c] != other.probeDenominator[c] ||
+#if !defined(OPENOSC_LITE)
+                otherProbe[c] != other.otherProbe[c] ||
+#endif
+                probeKind[c] != other.probeKind[c]) return false;
         return true;
     }
 };
+static_assert(sizeof(ScopeRequest) <= 80, "The Bode session holds two requests in ITCM");
+static_assert(scope::ProbeAttenuation::MaximumNumerator <= UINT16_MAX && scope::ProbeAttenuation::MaximumDenominator <= UINT16_MAX,
+              "A request holds every probe ratio");
 } // namespace openosc

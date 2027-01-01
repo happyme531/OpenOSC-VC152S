@@ -8,6 +8,7 @@
 #include "openosc/settings/color_value.hpp"
 
 namespace openosc::plot {
+class PluginLayer;
 // The plot's colours. FollowSource uses the channel colour for the level and cursor ink for the time marker.
 // tagText: Contrast writes on a coloured tag (zero tags, the active cursor's) in the ink that
 // contrasts with that tag (ColorContrast); readout: neutral texts on the plot (scales, record-edge
@@ -56,23 +57,40 @@ private:
     void recordEdges(const RecordGaps &gaps);     // Their dashed edges, over the grid.
     void recordGapLabels(const RecordGaps &gaps);
     void traces();
+#if !defined(OPENOSC_LITE)
+    void filterTags(); // Channel > Filter over the bottom left (traces.cpp).
     void glow(unsigned channel);
     void density(unsigned channel); // A graded channel's density plane, from its own palette (GitHub #85).
     bool densityShown(unsigned channel) const; // Graded with levels to draw: no trace, no glow over it.
     void spectrum();
+    // The harmonics in the distortion readout, marked over the FFT trace. Last: clear of every text drawn.
+    [[gnu::noinline]] void harmonicMarkers();
     [[gnu::noinline]] void waterfall(); // The FFT waterfall's rows, sweep marker and frequency strip (GitHub #571).
     [[gnu::noinline]] void eye();       // The eye diagram's planes, mask, status and strip (eye_drawing.cpp).
+#endif
+#if OPENOSC_PLUGINS
+    // What a plugin adds to a time view (PluginLayer, plugin_drawing.cpp): its curve and its marks.
+    [[gnu::noinline]] void pluginLayer();
+    [[gnu::noinline]] void pluginCurve(const PluginLayer &layer, double perDivision); // Its path buffer stays off the texts' frames.
+    [[gnu::noinline]] void pluginLabel(const PluginLayer &layer, double perDivision);
+    [[gnu::noinline]] void pluginMarks(const PluginLayer &layer, bool belowLabel);
+#endif
+#if !defined(OPENOSC_LITE)
     void unavailable(); // The FFT has no result: its note in the plot.
     // The FFT caption ("FFT CH1 AC Hann N2048", or a shorter one) within `room` pixels where it can be
     // made to fit: its box width, 0 when even the short caption does not fit; `size` its text size.
     int spectrumCaption(const char *prefix, char *label, size_t capacity, int room, unsigned &size) const;
+#endif
     void persistence();
     void markers();
+    void triggerMarkers(); // The level and position markers with their guides, before the first record too.
     void cursors();
     void scales();
+    // `at`, `rows`: the columns' places on show (Model::columnMap, Model::rowMap); the FFT's trace has axes of its own.
     void trace(const Trace &trace, uint32_t color, uint8_t opacity, unsigned width, Style style,
-               int offset = 0, bool center = false);
-    void queueTrace(const Trace &trace, uint32_t color, uint8_t opacity, unsigned width, Style style, int offset, bool center);
+               int offset = 0, bool center = false, const ColumnMap &at = {}, const RowMap &rows = {});
+    void queueTrace(const Trace &trace, uint32_t color, uint8_t opacity, unsigned width, Style style, int offset, bool center,
+                    const ColumnMap &at, const RowMap &rows);
     void xy(const Point *points, unsigned count, uint32_t color, uint8_t opacity, unsigned width,
             Style style);
     void text(const char *text, int x, int y, uint32_t color, int width = 90, bool solid = false, unsigned size = 12);
@@ -82,6 +100,9 @@ private:
     void cursorLine(CursorLine name, const char *label, int x1, int y1, int x2, int y2, int tagX, int tagY);
     void triangle(Point a, Point b, Point c, uint32_t color);
     void zeroTag(unsigned channel, int zero, int centre, int bottom);
+    LabelBox clipBox(unsigned channel) const { // Its CLIP mark.
+        return {int(model_.viewport().width) - 45, 14 + int(palette_.view.slot(channel)) * 14, 44};
+    }
     void limitBadge(int y, int limit, int h, uint32_t color); // TriggerMark::limit beside the marker at y.
     lv_layer_t *layer_;
     lv_area_t frame_, area_; // area_: the plot; drawing coordinates are relative to its corner.
@@ -91,7 +112,16 @@ private:
     TriggerMark trigger_;
     uint8_t bottomInset_;
     int counterHeight_, noteHeight_;
+#if !defined(OPENOSC_LITE)
     SpectrumLabels spectrumLabels_{}; // The FFT view's labels, set by spectrum() before its cursors().
+#endif
+    // The texts stacked at the bottom left, from `top` down: the channel filters' tags (traces()), then the
+    // cursors' readouts. None: below any plot.
+    struct Foot {
+        int16_t top = INT16_MAX, right = 0;
+        void add(int y, int end) { top = int16_t(y); right = std::max(right, int16_t(end)); }
+    } foot_;
+    Point cursorTags_[4]; // The cursors' letters, set by cursorLine().
 };
 class Path {
 public:

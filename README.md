@@ -38,10 +38,11 @@ Open-source firmware for the **ZT703S**, **ZT706S** and **Victor VC152S** handhe
 
 | Instrument | What you can do |
 | --- | --- |
-| [Oscilloscope](https://github.com/bve/OpenOSC/wiki/Oscilloscope) | Capture two channels with up to 512K points. Use [MATH](docs/SCOPE_MATH.md) to combine or filter signals. Explore Phosphor, FFT and waterfall views or run a [Bode sweep](https://github.com/bve/OpenOSC/wiki/Bode-Analyzer). |
-| [Protocol decoders](https://github.com/bve/OpenOSC/wiki/Protocol-Decoders) | Inspect buses including UART, CAN FD, I²C, I3C, SMBus, SWD and cJTAG. Export events to CSV. |
-| [Multimeter](https://github.com/bve/OpenOSC/wiki/Multimeter) | Measure temperature, charge and 4–20 mA loops. [Check parts against limits](docs/DMM_QC_CHECK.md), record readings and review sessions on the device. |
+| [Oscilloscope](https://github.com/bve/OpenOSC/wiki/Oscilloscope) | Capture two channels with up to 512K points. Read a current clamp (100, 10 or 1 mV/A) in amperes. Use [MATH](docs/SCOPE_MATH.md) to combine or filter signals. Explore Phosphor, FFT and waterfall views or run a [Bode sweep](https://github.com/bve/OpenOSC/wiki/Bode-Analyzer). |
+| [Protocol decoders](https://github.com/bve/OpenOSC/wiki/Protocol-Decoders) | Inspect buses including UART, CAN FD, I²C, I3C, SMBus, SWD, cJTAG and [MIDI](docs/DECODER_MIDI.md). Export events to CSV. |
+| [Multimeter](https://github.com/bve/OpenOSC/wiki/Multimeter) | Measure temperature, charge, 4–20 mA loops and current with a [clamp](docs/DMM_CURRENT_CLAMP.md). [Check parts against limits](docs/DMM_QC_CHECK.md), record readings and review sessions on the device. |
 | [Signal generator](https://github.com/bve/OpenOSC/wiki/Signal-Generator) | Generate standard waveforms, play a custom sample table or [clone a signal from Scope](docs/WAVEFORM_CLONE.md). |
+| [Plugins](https://github.com/bve/OpenOSC/wiki/Plugins) | Load a plugin from SPI Flash under **Settings → Plugins**. STM32 and GD32H737 use the same files. See [device support and the C guide](docs/PLUGINS.md), [experimental extensions for Measurements, MATH and Decoder](docs/PLUGIN_EXTENSIONS.md) and [example source code](sdk/plugins/examples). |
 | [Remote control](https://github.com/bve/OpenOSC/wiki/USB-and-Remote-Mode) | Use [SCPI](https://github.com/bve/OpenOSC/wiki/SCPI-Reference) and [client apps](https://github.com/bve/OpenOSC/wiki/Third-Party-Applications) over USB or, on the ZT models, an optional [ESP32-C3 or ESP32-S3](https://github.com/bve/OpenOSC/wiki/Mod-ESP32-C3-Wireless-Module). |
 
 [Where settings moved](https://github.com/bve/OpenOSC/wiki/Menu-Map#moved-settings) · [Compare stable and pre-release features](https://github.com/bve/OpenOSC/wiki/Releases-and-Versioning)
@@ -68,7 +69,9 @@ OpenOSC keeps the factory bootloader and factory calibration intact. [Return to 
 
 ## Building
 
-Run `pio run` from the repository root with [PlatformIO](https://platformio.org/). See [Building](https://github.com/bve/OpenOSC/wiki/Building) for targets and outputs, [Translating](docs/TRANSLATING.md) for languages and [Architecture](https://github.com/bve/OpenOSC/wiki/Architecture-Overview) for the source layout.
+Run `pio run` from the repository root with [PlatformIO](https://platformio.org/). See [Building](https://github.com/bve/OpenOSC/wiki/Building) for targets and outputs, [Translating](docs/TRANSLATING.md) for languages and [Architecture](https://github.com/bve/OpenOSC/wiki/Architecture-Overview) for the source layout. The first FULL application build needs internet access to download the [plugin engine](vendor/wamr/README.md).
+
+[OpenOSC LITE](docs/LITE.md) is an optional firmware configuration with the oscilloscope, multimeter and signal generator. It shares Recovery and calibration data with FULL.
 
 ## Contributing
 

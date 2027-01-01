@@ -26,8 +26,10 @@ constexpr int32_t BatteryOffsetStepMv = 5;
 // Settings > Keys & tips > Scope shortcuts (ScopeKeys), in the order of their enums.
 constexpr TextId AutoKeys[] = {TextId::AutoKeyQuick, TextId::AutoKeyClassic};
 static_assert(sizeof AutoKeys / sizeof *AutoKeys == unsigned(ScopeKeys::Auto::Count));
+#if !defined(OPENOSC_LITE)
 static_assert(unsigned(Action::F4Hold) - unsigned(Action::F1Hold) + 1 == ScopeKeys::FunctionCount);
 unsigned holdKey(Action action) { return unsigned(action) - unsigned(Action::F1Hold); }
+#endif
 // Key guide's rows: KeyGuide's row of the action (KeyGuide::Rows for any other).
 unsigned guideRow(Action action) {
     return action >= Action::GuideF1 && action <= Action::GuideHoldMode ? unsigned(action) - unsigned(Action::GuideF1) : KeyGuide::Rows;
@@ -41,7 +43,6 @@ static_assert(unsigned(Action::TooltipAdvisory) - unsigned(Action::TooltipUsage)
 constexpr unsigned AdjustmentMeter = 1, AdjustmentScope = 2, AdjustmentScreenCount = 4;
 static_assert(unsigned(IdleSettings::Wake::Meter) == AdjustmentMeter && unsigned(IdleSettings::Wake::Scope) == AdjustmentScope &&
               unsigned(IdleSettings::Wake::Both) == (AdjustmentMeter | AdjustmentScope) && IdleSettings::WakeCount == AdjustmentScreenCount);
-unsigned long megahertz(uint32_t mode) { return (unsigned long)(RunModes[mode].coreHz / 1000000UL); }
 template <size_t N> unsigned indexOf(uint32_t value, const uint32_t (&choices)[N]) {
     for (unsigned i = 0; i < N; ++i) if (choices[i] == value) return i;
     return N;
@@ -55,11 +56,14 @@ PropertyKind SettingsProperties::kind(unsigned row) const {
     const auto &entry = menu_.entry(row);
     if (entry.child != SettingsPage::Count) return PropertyKind::Page;
     if (CalibrationRows::handles(entry.action)) return calibration_.kind(entry.action);
+#if !defined(OPENOSC_LITE)
     if (holdKey(entry.action) < ScopeKeys::FunctionCount) return PropertyKind::Choice;
+#endif
     switch (entry.action) {
     case Action::Brightness: case Action::BatteryGain: case Action::BatteryOffset: return PropertyKind::Number;
     case Action::SwapChannels: case Action::KeepScopeZoom:
-    case Action::InvertScaleKeys: case Action::ChannelMenuCycle: case Action::GeneratorReference: return PropertyKind::Toggle;
+    case Action::InvertScaleKeys: case Action::ChannelMenuCycle:
+    case Action::GeneratorReference: case Action::GeneratorKeepPowered: return PropertyKind::Toggle;
     case Action::AdjustmentPopups: case Action::ShowFps: case Action::ClockIndicator: case Action::PanDirection: case Action::MenuLeftKey: case Action::MenuContrast: case Action::HoldTime:
     case Action::BatteryDisplay: case Action::BatteryColor: case Action::RunProfile: case Action::BufferSize:
     case Action::BacklightTimeout: case Action::BacklightIdleLevel: case Action::PowerOffTimeout: case Action::MeasurementWake:
@@ -68,8 +72,13 @@ PropertyKind SettingsProperties::kind(unsigned row) const {
         return PropertyKind::Choice;
     case Action::TooltipCritical: return PropertyKind::Info; // Nothing to choose.
     // A way into another screen's editor or the Wireless Module menu: opened as a page, Back returns here.
+#if defined(OPENOSC_LITE)
+    case Action::ScopeColors: return PropertyKind::Choice;
+    case Action::MeterFunctionKeys: case Action::Companion: return PropertyKind::Page;
+#else
     case Action::ScopeLayout: case Action::ScopeColors: case Action::MeterAppearance: case Action::MeterFunctionKeys:
-    case Action::GeneratorLayout: case Action::Companion: return PropertyKind::Page;
+    case Action::GeneratorLayout: case Action::Companion: case Action::Plugins: return PropertyKind::Page;
+#endif
     default:
         if (guideRow(entry.action) < KeyGuide::Rows) return PropertyKind::Info;
         return tooltipRow(entry.action) ? PropertyKind::Choice : PropertyKind::Action;
@@ -81,7 +90,9 @@ void SettingsProperties::name(unsigned row, char *output, size_t capacity) const
     else PropertyList::name(row, output, capacity);
 }
 unsigned SettingsProperties::options(unsigned row) const {
+#if !defined(OPENOSC_LITE)
     if (holdKey(action(row)) < ScopeKeys::FunctionCount) return ScopeKeys::shortcutCount();
+#endif
     if (CalibrationRows::handles(action(row))) return calibration_.options(action(row));
     switch (action(row)) {
     case Action::Language: return i18n::languageCount();
@@ -89,8 +100,11 @@ unsigned SettingsProperties::options(unsigned row) const {
     case Action::ClockIndicator: case Action::SwapChannels: return 2;
     case Action::AdjustmentPopups: return AdjustmentScreenCount;
     case Action::PanDirection: case Action::MenuLeftKey: case Action::KeepScopeZoom:
-    case Action::InvertScaleKeys: case Action::ChannelMenuCycle: case Action::GeneratorReference:
+    case Action::InvertScaleKeys: case Action::ChannelMenuCycle: case Action::GeneratorReference: case Action::GeneratorKeepPowered:
     case Action::AutoOffset: case Action::ScaleSteps: return 2;
+#if defined(OPENOSC_LITE)
+    case Action::ScopeColors: return unsigned(ScopeScheme::Count);
+#endif
     case Action::MenuContrast: return MenuContrastCount;
     case Action::HoldTime: return 3;
     case Action::BatteryDisplay: return 3;
@@ -109,7 +123,10 @@ unsigned SettingsProperties::options(unsigned row) const {
     }
 }
 unsigned SettingsProperties::option(unsigned row) const {
-    if (const auto key = holdKey(action(row)); key < ScopeKeys::FunctionCount) return unsigned(prefs_.scope.keys.destination(key));
+#if !defined(OPENOSC_LITE)
+    if (const auto key = holdKey(action(row)); key < ScopeKeys::FunctionCount)
+        return ScopeKeys::shortcutIndex(prefs_.scope.keys.destination(key));
+#endif
     if (CalibrationRows::handles(action(row))) return calibration_.option(action(row));
     switch (action(row)) {
     case Action::Language: return prefs_.language;
@@ -121,15 +138,19 @@ unsigned SettingsProperties::option(unsigned row) const {
     case Action::AutoOffset: return prefs_.scope.keys.keepOffset;
     case Action::ScaleSteps: return prefs_.scope.keys.allScaleSteps;
     case Action::GeneratorReference: return prefs_.generatorReference != 0;
+    case Action::GeneratorKeepPowered: return prefs_.generatorKeepPowered;
     case Action::SwapChannels: return prefs_.swapChannels;
     case Action::AdjustmentPopups: return (prefs_.scopeAdjustmentPopups ? AdjustmentScope : 0) | (prefs_.meterAdjustmentPopups ? AdjustmentMeter : 0);
     case Action::PanDirection: return prefs_.panReverse;
     case Action::MenuLeftKey: return prefs_.menuLeftStep;
+#if defined(OPENOSC_LITE)
+    case Action::ScopeColors: return unsigned(prefs_.scope.appearance.scheme);
+#endif
     case Action::MenuContrast: return unsigned(prefs_.menuContrast);
     case Action::HoldTime: return prefs_.holdTime;
     case Action::BatteryDisplay: return prefs_.batteryDisplay;
     case Action::BatteryColor: return ColorRows::option(ColorValue::named(prefs_.batteryColor));
-    case Action::RunProfile: return activeRunMode_ < RunModeCount ? activeRunMode_ : prefs_.scope.runMode;
+    case Action::RunProfile: return RunModeMenu::position(activeRunMode_ < RunModeCount ? activeRunMode_ : prefs_.scope.runMode);
     case Action::BufferSize: return indexOf(prefs_.scope.recordPoints, scope::RecordBudget::Steps);
     case Action::BacklightTimeout: return indexOf(prefs_.idle.backlightSeconds, Backlight);
     case Action::BacklightIdleLevel: return indexOf(prefs_.idle.dimPercent, IdleSettings::DimLevels);
@@ -143,7 +164,9 @@ unsigned SettingsProperties::option(unsigned row) const {
     }
 }
 void SettingsProperties::optionName(unsigned row, unsigned index, char *output, size_t capacity) const {
+#if !defined(OPENOSC_LITE)
     if (holdKey(action(row)) < ScopeKeys::FunctionCount) return KeyGuide::shortcutName(index, output, capacity);
+#endif
     if (CalibrationRows::handles(action(row))) { calibration_.optionName(action(row), index, output, capacity); return; }
     const auto text = [&](TextId id) { i18n::copy(output, capacity, id); };
     switch (action(row)) {
@@ -160,15 +183,19 @@ void SettingsProperties::optionName(unsigned row, unsigned index, char *output, 
     case Action::MenuLeftKey: text(index ? TextId::LeftKeyStep : TextId::Back); break;
     case Action::AutoOffset: text(index ? TextId::AutoOffsetKeepZero : TextId::Auto); break;
     case Action::ScaleSteps: if (index) text(TextId::ScaleStepsAll); else utf8::copy(output, capacity, "1-2-5"); break;
+#if defined(OPENOSC_LITE)
+    case Action::ScopeColors: text(ScopeAppearanceCatalog::schemeName(ScopeScheme(index))); break;
+#endif
     case Action::MenuContrast: text(MenuContrastNames[index % MenuContrastCount]); break;
     case Action::AdjustmentPopups: text(IdleSettings::WakeNames[index % AdjustmentScreenCount]); break;
     case Action::ClockIndicator: case Action::SwapChannels:
     case Action::KeepScopeZoom: case Action::InvertScaleKeys: case Action::ChannelMenuCycle:
-    case Action::GeneratorReference: case Action::TooltipUsage: case Action::TooltipUnavailable: case Action::TooltipProgress:
+    case Action::GeneratorReference: case Action::GeneratorKeepPowered:
+    case Action::TooltipUsage: case Action::TooltipUnavailable: case Action::TooltipProgress:
     case Action::TooltipDone: case Action::TooltipAdvisory: text(index ? TextId::On : TextId::Off); break;
     case Action::HoldTime: { static constexpr const char *holds[] = {"1 s", "1.5 s", "2 s"}; std::snprintf(output, capacity, "%s", holds[index % 3]); break; }
     case Action::RunProfile: {
-        const auto &mode = RunModes[index % RunModeCount];
+        const auto &mode = RunModes[RunModeMenu::mode(index)];
         i18n::format<TextId::RunProfileOption>(output, capacity, i18n::Integer(long(mode.coreHz / 1000000UL)),
                                                i18n::Integer(long(mode.maximumSampleRate() / 1000000UL))); // The capture maximum, MS/s.
         break;
@@ -198,17 +225,9 @@ void SettingsProperties::optionName(unsigned row, unsigned index, char *output, 
              : index ? TextId::InterleaveOnAlone : TextId::Off);
         break;
     case Action::AutoKey: text(AutoKeys[index % unsigned(ScopeKeys::Auto::Count)]); break;
-    case Action::UsbController: { // Enabled and Auto say where they run; Auto, that it needs a computer.
-#ifdef OPENOSC_GD32H737
+    case Action::UsbController:
         text(index == Preferences::UsbAuto ? TextId::Auto : index ? TextId::Enabled : TextId::Disabled);
-#else
-        const i18n::Integer mhz{long(megahertz(usb::ClockPolicy::Mode))};
-        if (index == Preferences::UsbAuto) i18n::format<TextId::UsbAutoOnly>(output, capacity, mhz);
-        else if (index) i18n::format<TextId::UsbEnabledOnly>(output, capacity, mhz);
-        else text(TextId::Disabled);
-#endif
         break;
-    }
     default: PropertyList::optionName(row, index, output, capacity); break;
     }
 }
@@ -268,8 +287,6 @@ void SettingsProperties::value(unsigned row, char *output, size_t capacity) cons
         const char *mode = tr(prefs_.usbController == Preferences::UsbAuto ? TextId::Auto : TextId::Enabled);
         if (!prefs_.usbController) text(TextId::Disabled);
         else if (usb::ClockPolicy::allows(activeRunMode_)) utf8::copy(output, capacity, mode);
-        else if (activeRunMode_ < RunModeCount)
-            i18n::format<TextId::UsbOffAt>(output, capacity, mode, i18n::Integer(long(megahertz(activeRunMode_))));
         else i18n::format<TextId::UsbOffOnHsi>(output, capacity, mode);
         break;
     }
@@ -290,10 +307,12 @@ void SettingsProperties::value(unsigned row, char *output, size_t capacity) cons
 }
 bool SettingsProperties::choose(unsigned row, unsigned index) {
     if (index >= options(row)) return false;
+#if !defined(OPENOSC_LITE)
     if (const auto key = holdKey(action(row)); key < ScopeKeys::FunctionCount) {
-        prefs_.scope.keys.holds[key] = ScopeKeys::Shortcut(index);
+        prefs_.scope.keys.holds[key] = ScopeKeys::shortcutAt(index);
         return true;
     }
+#endif
     if (CalibrationRows::handles(action(row))) return calibration_.choose(action(row), index);
     switch (action(row)) {
     case Action::Language: prefs_.language = uint8_t(index); break;
@@ -305,6 +324,7 @@ bool SettingsProperties::choose(unsigned row, unsigned index) {
     case Action::AutoOffset: prefs_.scope.keys.keepOffset = index != 0; break;
     case Action::ScaleSteps: prefs_.scope.keys.allScaleSteps = index != 0; break;
     case Action::GeneratorReference: prefs_.generatorReference = index != 0; break;
+    case Action::GeneratorKeepPowered: prefs_.generatorKeepPowered = index != 0; break;
     case Action::SwapChannels: prefs_.swapChannels = index; break;
     case Action::AdjustmentPopups:
         prefs_.scopeAdjustmentPopups = index & AdjustmentScope;
@@ -312,11 +332,14 @@ bool SettingsProperties::choose(unsigned row, unsigned index) {
         break;
     case Action::PanDirection: prefs_.panReverse = index; break;
     case Action::MenuLeftKey: prefs_.menuLeftStep = index != 0; break;
+#if defined(OPENOSC_LITE)
+    case Action::ScopeColors: prefs_.scope.appearance.scheme = ScopeScheme(index); break;
+#endif
     case Action::MenuContrast: prefs_.menuContrast = MenuContrast(index); break;
     case Action::HoldTime: prefs_.holdTime = index; break;
     case Action::BatteryDisplay: prefs_.batteryDisplay = index; break;
     case Action::BatteryColor: prefs_.batteryColor = index ? uint8_t(index - 1) : ColorValue::Inherit; break;
-    case Action::RunProfile: prefs_.scope.runMode = index; break;
+    case Action::RunProfile: prefs_.scope.runMode = RunModeMenu::mode(index); break;
     case Action::BufferSize: prefs_.scope.recordPoints = scope::RecordBudget::Steps[index]; break;
     case Action::BacklightTimeout: prefs_.idle.backlightSeconds = Backlight[index]; break;
     case Action::BacklightIdleLevel: prefs_.idle.dimPercent = IdleSettings::DimLevels[index]; break;

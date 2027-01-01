@@ -45,7 +45,8 @@ void ApplicationController::qcFilesKeys(const KeyEvents &events, uint32_t keys, 
             return;
         }
         if (keys & (Keypad::Up | Keypad::Down)) { files.move(keys & Keypad::Down ? 1 : -1); showQcFiles(); return; }
-        if ((keys & (Keypad::Menu | Keypad::Right | Keypad::F1)) && files.count()) {
+        if ((keys & Keypad::F1) && files.count()) { openQcFileStatistics(now); return; } // The selected log's statistics.
+        if ((keys & (Keypad::Menu | Keypad::Right)) && files.count()) {
             if (!files.open()) view_.notify(Tooltip::Critical, files.error() ? files.error() : tr(TextId::MsgCannotOpenSession), now);
             showQcFiles();
         }
@@ -66,23 +67,16 @@ void ApplicationController::qcFilesKeys(const KeyEvents &events, uint32_t keys, 
         showQcFiles();
     }
 }
-void ApplicationController::deleteQcFile(uint32_t now) {
-    confirmationHandler_ = nullptr;
-    confirmationQcFiles_ = false;
-    panel_ = Panel::QcFiles;
-    if (qcFiles_ && (!fs_.mounted() || fs_.readOnly() || !qcFiles_->eraseSelected())) view_.notify(Tooltip::Critical, tr(TextId::LogDeleteFailed), now);
-    showQcFiles();
-}
-void ApplicationController::clearQcFiles(uint32_t now) {
-    confirmationHandler_ = nullptr;
-    confirmationQcFiles_ = false;
-    panel_ = Panel::QcFiles;
+void ApplicationController::eraseQcFiles(uint32_t now, bool all) {
     if (qcFiles_) {
-        const unsigned erased = fs_.mounted() && !fs_.readOnly() ? qcFiles_->eraseAll() : 0;
-        if (qcFiles_->count() || qcFiles_->error()) view_.notify(Tooltip::Critical, tr(TextId::LogDeleteFailed), now);
-        else if (erased) view_.notify(Tooltip::Done, tr(TextId::MsgQcFilesCleared), now);
+        const bool writable = fs_.mounted() && !fs_.readOnly();
+        const bool erased = writable && (all ? qcFiles_->eraseAll() > 0 : qcFiles_->eraseSelected());
+        const char *error = writable ? qcFiles_->error() : nullptr;
+        if (error || (all ? qcFiles_->count() != 0 : !erased))
+            view_.notify(Tooltip::Critical, error ? error : tr(TextId::LogDeleteFailed), now);
+        else if (all && erased) view_.notify(Tooltip::Done, tr(TextId::MsgQcFilesCleared), now);
     }
-    showQcFiles();
+    leaveConfirmation(now);
 }
 ui::SoftKeys ApplicationController::qcFilesSoftKeys() const {
     ui::SoftKeys keys;
@@ -90,7 +84,7 @@ ui::SoftKeys ApplicationController::qcFilesSoftKeys() const {
     if (!qcFiles_) return keys;
     if (!qcFiles_->viewing()) {
         if (qcFiles_->count()) {
-            keys.keys[0] = {TextId::MsgOpen, "MENU", true};
+            keys.keys[0] = {TextId::QcStatistics, "", true}; // MENU opens the log.
             keys.keys[1] = {TextId::MsgDelete, TextId::MsgAll, true};
             keys.keys[2] = {TextId::MsgDelete, "", true};
         }

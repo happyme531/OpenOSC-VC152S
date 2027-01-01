@@ -9,6 +9,7 @@ public:
         Mode = 512, HoldSave = 1024, AutoRange = 2048, Relative = 4096,
         Back = 8192, RunStop = 16384
     };
+    static constexpr uint32_t All = 2 * RunStop - 1; // Every defined physical key.
     static void initialize();
     static uint32_t read();
     static uint32_t pressed();

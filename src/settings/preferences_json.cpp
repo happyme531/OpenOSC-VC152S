@@ -1,9 +1,12 @@
 #include "openosc/settings/preferences_json.hpp"
+#if !defined(OPENOSC_LITE)
 #include "openosc/settings/arrangement_json.hpp"
+#endif
 #include "openosc/settings/json_input.hpp"
 #include "openosc/settings/json_workspace.hpp"
 #include "openosc/settings/instrument_json.hpp"
 #include "openosc/acquisition/timebases.hpp"
+#include "openosc/companion/beeper.hpp"
 #include "openosc/generator/awg_filename.hpp"
 #include <ArduinoJson.h>
 #include <algorithm>
@@ -16,8 +19,12 @@ constexpr size_t DocumentBytes = JSON_OBJECT_SIZE(PreferencesJson::DocumentSlots
 // Older firmware rejects the whole file if the main timeout exceeds 120 seconds.
 constexpr uint32_t LegacyBacklightMax = 120;
 constexpr const char *ExactBacklight = "backlight_timeout_exact_s";
+#if defined(OPENOSC_LITE)
+constexpr const char *generatorShapes[] = {"sine", "square", "triangle", "half_sine", "positive_sine", "sawtooth"};
+#else
 constexpr const char *generatorShapes[] = {"sine",      "square",        "triangle",
                                            "half_sine", "positive_sine", "sawtooth", "arbitrary"};
+#endif
 static_assert(sizeof generatorShapes / sizeof *generatorShapes == generator::ShapeCount);
 constexpr const char *generatorLevels[] = {"dedicated","low","high","custom"};
 // A Dedicated square's drive (generator::SquareDrive); absent in older files: factory.
@@ -32,6 +39,7 @@ static_assert(sizeof usbControllers / sizeof *usbControllers == Preferences::Usb
 // companion.wifi_mode (Preferences::companionWifiMode()): the protocol::Mode index {Off, Station,
 // AccessPoint}; absent in older files: off.
 constexpr const char *companionWifiModes[] = {"off","station","access_point"};
+using BeeperSettings = companion::Beeper; // Not `companion::`: the JSON object of that name hides it.
 template<class T> bool number(JsonObjectConst object, const char *key, T &value) {
     if (!object.containsKey(key))
         return true;
@@ -40,6 +48,7 @@ template<class T> bool number(JsonObjectConst object, const char *key, T &value)
     value = object[key].as<T>();
     return true;
 }
+#if !defined(OPENOSC_LITE)
 // The original settings index 16 denotes 200 kHz. Inserting 129 kHz just below it
 // exchanges these two indices in both directions. The remaining indices match.
 static_assert(generator::Program::Hertz[16] == 129000 && generator::Program::Hertz[17] == 200000);
@@ -63,6 +72,7 @@ bool readProgram(const char *text, generator::Program &program) {
                sweepIndex(fields[3]), uint16_t(fields[4]), uint8_t(fields[5]), uint8_t(fields[6])};
     return program.valid();
 }
+#endif
 bool section(JsonObjectConst root, const char *key) {
     return !root.containsKey(key) || root[key].is<JsonObjectConst>();
 }
@@ -209,6 +219,11 @@ bool PreferencesJson::parse(const char *input, size_t bytes, Preferences &output
             while (index < 3 && std::strcmp(name, companionWifiModes[index])) ++index;
             if (index < 3) candidate.setCompanionWifiMode(uint8_t(index)); // Unknown: off.
         }
+        // Settings > Wireless Module > Beeper (GitHub #730): a value this firmware does not offer keeps the default.
+        if (companion["beeper_hz"].is<uint16_t>())
+            candidate.scope.beeperPitch = BeeperSettings::storedPitch(companion["beeper_hz"].as<uint16_t>());
+        if (companion["beeper_duty"].is<uint8_t>())
+            candidate.scope.beeperDuty = BeeperSettings::storedDuty(companion["beeper_duty"].as<uint8_t>());
     }
     const auto timing = root["scope"].as<JsonObjectConst>();
     if (timing.containsKey("timebase_ns")) {
@@ -232,6 +247,10 @@ bool PreferencesJson::parse(const char *input, size_t bytes, Preferences &output
         candidate.mode = index;
     }
     auto display = root["display"].as<JsonObjectConst>();
+#if defined(OPENOSC_LITE)
+    // The built-in theme whatever the name. Without remember_plot its plot settings are the defaults too.
+    if (display["theme"] == "builtin" && display["remember_plot"] != true) candidate.theme = Preferences::ThemeMode::BuiltinDefaults;
+#else
     if (display.containsKey("theme")) {
         if (!display["theme"].is<const char *>())
             return false;
@@ -244,6 +263,7 @@ bool PreferencesJson::parse(const char *input, size_t bytes, Preferences &output
         else
             return false;
     }
+#endif
     auto scope = root["scope"].as<JsonObjectConst>();
     if (scope.containsKey("millivolts_per_division")) {
         auto channels = scope["millivolts_per_division"].as<JsonArrayConst>();
@@ -259,8 +279,12 @@ bool PreferencesJson::parse(const char *input, size_t bytes, Preferences &output
         !number(generator, "duty_permille", candidate.generatorDutyPermille) ||
         !number(generator, "amplitude_mv", candidate.generatorAmplitudeMillivolts) ||
         !number(generator,"minimum_code",candidate.generatorMinimumCode) ||
+#if defined(OPENOSC_LITE)
+        !number(generator,"maximum_code",candidate.generatorMaximumCode))
+#else
         !number(generator,"maximum_code",candidate.generatorMaximumCode) ||
         !number(generator, "arbitrary_rate_sps", candidate.generatorArbitraryRate)) // AWG (both boards); absent: the default.
+#endif
         return false;
     // A damaged display calibration must not discard the saved output codes or other preferences.
     if (!number(generator, "full_scale_mv", candidate.generatorFullScaleMillivolts) ||
@@ -287,7 +311,9 @@ bool PreferencesJson::parse(const char *input, size_t bytes, Preferences &output
         if (index==2) return false;
         candidate.generatorStartup=index;
     }
+#if !defined(OPENOSC_LITE)
     arrangement(generator, "arrangement", candidate.generatorArrangement); // Missing or damaged: the default.
+#endif
     if (generator.containsKey("last_output")) {
         if (!generator["last_output"].is<bool>()) return false;
         candidate.generatorLastOutput=generator["last_output"].as<bool>();
@@ -296,15 +322,27 @@ bool PreferencesJson::parse(const char *input, size_t bytes, Preferences &output
         if (!generator["reference_output"].is<bool>()) return false;
         candidate.generatorReference = generator["reference_output"].as<bool>();
     }
+#if OPENOSC_BOARD == 706
+    if (generator.containsKey("keep_powered")) {
+        if (!generator["keep_powered"].is<bool>()) return false;
+        candidate.generatorKeepPowered = generator["keep_powered"].as<bool>();
+    }
+#endif
     if (generator.containsKey("shape")) {
         if (!generator["shape"].is<const char *>())
             return false;
         unsigned index = 0;
         while (index < generator::ShapeCount && std::strcmp(generator["shape"], generatorShapes[index]))
             ++index;
+#if defined(OPENOSC_LITE)
+        // The full firmware's Arbitrary: the default shape, off at startup like a refused program.
+        if (index < generator::ShapeCount) candidate.generatorShape = index;
+        else candidate.generatorLastOutput = 0;
+#else
         if (index == generator::ShapeCount)
             return false;
         candidate.generatorShape = index;
+#endif
     }
     constexpr unsigned shapes = sizeof generator::ShapeNames / sizeof *generator::ShapeNames, levels = unsigned(generator::Level::Custom) + 1;
     if (candidate.generatorShape < shapes && candidate.generatorLevel < levels) { // A limit lowered since the save: clamped, the rest kept.
@@ -321,6 +359,9 @@ bool PreferencesJson::parse(const char *input, size_t bytes, Preferences &output
             candidate.generatorAmplitudeMillivolts -= candidate.generatorAmplitudeMillivolts % Caps::AmplitudeStepMillivolts;
         }
     }
+#if defined(OPENOSC_LITE)
+    if (generator.containsKey("program")) candidate.generatorLastOutput = 0; // A sweep or burst is never started as a continuous output.
+#else
     if (generator.containsKey("program")) {
         const JsonString text = generator["program"].as<JsonString>();
         if (!generator::Capabilities::Levels || !text || text.size() != std::strlen(text.c_str()) ||
@@ -330,13 +371,18 @@ bool PreferencesJson::parse(const char *input, size_t bytes, Preferences &output
             candidate.generatorLastOutput = 0;
         }
     }
+#endif
     if (!InstrumentJson::parse(scope, meter, candidate) || !candidate.valid())
         return false;
+#if defined(OPENOSC_LITE)
+    if (file) file->set(nullptr); // LITE plays no waveform files.
+#else
     // A bad optional filename must not invalidate unrelated settings or select a backup waveform.
     if (file) {
         const JsonString name = generator["awg_file"].as<JsonString>();
         file->set(name && name.size() == std::strlen(name.c_str()) ? name.c_str() : nullptr);
     }
+#endif
     output = candidate;
     return true;
 }
@@ -350,7 +396,7 @@ size_t PreferencesJson::encode(const Preferences &values, char *output, size_t c
     document["mode"] = InstrumentModeKeys[values.mode];
     document["display"]["brightness"] = values.brightness;
     const uint32_t timeout = values.idle.backlightSeconds;
-    const bool extended = form == Form::File && timeout > LegacyBacklightMax;
+    const bool extended = form != Form::Paths && timeout > LegacyBacklightMax;
     document["display"]["backlight_timeout_s"] = extended ? LegacyBacklightMax : timeout;
     if (extended) document["display"][ExactBacklight] = timeout;
     document["display"]["backlight_idle_percent"]=values.idle.dimPercent;
@@ -382,18 +428,23 @@ size_t PreferencesJson::encode(const Preferences &values, char *output, size_t c
     if (!values.legacyIdentity) document["usb"]["legacy_identity"] = false;
     // companion: Wireless Module retention. Written only when it differs from the defaults (power off,
     // mode off, none fitted), so default settings and older files stay unchanged.
-    if (values.companionState) {
+    const uint8_t beeperPitch = BeeperSettings::storedPitch(BeeperSettings::pitch(values.scope.beeperPitch));
+    const uint8_t beeperDuty = BeeperSettings::storedDuty(BeeperSettings::duty(values.scope.beeperDuty));
+    if (values.companionState || beeperPitch || beeperDuty) {
         auto companion = document.createNestedObject("companion");
         if (values.companionPower()) companion["power"] = true;
         if (values.companionWifiMode()) companion["wifi_mode"] = companionWifiModes[values.companionWifiMode()];
         if (values.companionInstalled()) companion["installed"] = true;
+        if (beeperPitch) companion["beeper_hz"] = BeeperSettings::pitch(beeperPitch);
+        if (beeperDuty) companion["beeper_duty"] = beeperDuty;
     }
     document["scope"]["timebase_ns"] = values.timebaseNs;
     auto channels = document["scope"].createNestedArray("millivolts_per_division");
     channels.add(values.millivolts[0]);
     channels.add(values.millivolts[1]);
     InstrumentJson::writeFunction(document.createNestedObject("multimeter"), "function", "function_exact", values.meterFunction);
-    InstrumentJson::encode(document["scope"], document["multimeter"], values);
+    InstrumentJson::encode(document["scope"], document["multimeter"], values, form != Form::File);
+#if !defined(OPENOSC_LITE)
     const auto &program = values.generatorProgram;
     if (generator::Capabilities::Levels && !program.same({})) {
         char text[32];
@@ -401,6 +452,7 @@ size_t PreferencesJson::encode(const Preferences &values, char *output, size_t c
                       unsigned(sweepIndex(program.low)), unsigned(sweepIndex(program.high)), unsigned(program.tenths), unsigned(program.cycles), unsigned(program.idle));
         document["generator"]["program"] = text;
     }
+#endif
     document["generator"]["shape"] = generatorShapes[values.generatorShape];
     document["generator"]["frequency_millihz"] = values.generatorMillihertz;
     document["generator"]["duty_permille"] = values.generatorDutyPermille;
@@ -411,12 +463,22 @@ size_t PreferencesJson::encode(const Preferences &values, char *output, size_t c
     document["generator"]["square_drive"] = generatorDrives[values.generatorSquareDrive];
     document["generator"]["startup_output"] = generatorStartups[values.generatorStartup];
     document["generator"]["last_output"] = bool(values.generatorLastOutput);
-    if (!values.generatorReference) document["generator"]["reference_output"] = false;
+    if (values.generatorReference != Preferences::DefaultReference)
+        document["generator"]["reference_output"] = values.generatorReference;
+#if OPENOSC_BOARD == 706
+    if (values.generatorKeepPowered) document["generator"]["keep_powered"] = true;
+#endif
+#if !defined(OPENOSC_LITE)
     arrangement(document["generator"].as<JsonObject>(), "arrangement", values.generatorArrangement);
+#endif
     document["generator"]["minimum_code"] = values.generatorMinimumCode;
     document["generator"]["maximum_code"] = values.generatorMaximumCode;
+#if defined(OPENOSC_LITE)
+    (void)file;
+#else
     document["generator"]["arbitrary_rate_sps"] = values.generatorArbitraryRate;
     if (file && *file) document["generator"]["awg_file"] = file;
+#endif
     if (document.overflowed()) return 0;
     if (pretty && measureJsonPretty(document) >= capacity) pretty = false; // Every field, compact.
     if ((pretty ? measureJsonPretty(document) : measureJson(document)) >= capacity)
@@ -427,6 +489,7 @@ size_t PreferencesJson::encode(const Preferences &values, char *output, size_t c
 size_t PreferencesJson::encodeFile(const Preferences &values, char *output, size_t capacity, const char *file) {
     if (capacity <= MaxBytes) return 0;
     if (const size_t bytes = encode(values, output, PrettyBytes + 1, true, file)) return bytes; // As v0.23.21 saved it.
-    return encode(values, output, MaxBytes + 1, false, file);
+    if (const size_t bytes = encode(values, output, MaxBytes + 1, false, file)) return bytes;
+    return encode(values, output, MaxBytes + 1, false, file, Form::Packed);
 }
 } // namespace openosc

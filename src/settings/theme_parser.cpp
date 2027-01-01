@@ -1,12 +1,18 @@
+#if !defined(OPENOSC_LITE)
 #include "openosc/settings/theme_migration.hpp"
 #include "openosc/storage/layout.hpp"
+#endif
 #include "openosc/settings/theme.hpp"
+#if !defined(OPENOSC_LITE)
+#include "openosc/settings/theme_colors.hpp"
+#endif
 #include "openosc/settings/json_input.hpp"
 #include "openosc/settings/json_workspace.hpp"
 #include "openosc/settings/plot_json.hpp"
 #include <cstring>
 
 namespace openosc {
+#if !defined(OPENOSC_LITE)
 namespace {
 bool color(JsonVariantConst value, uint32_t& output) {
     if (value.isNull()) return true;
@@ -70,12 +76,20 @@ bool elements(JsonVariantConst input, ElementStyle* styles) {
     return true;
 }
 }
+#endif
 bool ThemeParser::parse(const char* json, size_t bytes, Theme& output) {
     if (!json || bytes > MaxBytes || !JsonInput::completeObject(json, bytes, 8)) return false;
     JsonWorkspace::Document<ThemeDocumentCapacity> document;
     if (!document || deserializeJson(*document, json, bytes, DeserializationOption::NestingLimit(8))) return false;
     JsonObjectConst root = document->as<JsonObjectConst>();
     if (!root["schema"].is<unsigned>() || root["schema"].as<unsigned>() != 1) return false;
+#if defined(OPENOSC_LITE)
+    // The plot settings alone, over the built-in theme.
+    plot::Options options = Theme::builtin().plot;
+    if (root.containsKey("plot") && (!root["plot"].is<JsonObjectConst>() || !PlotJson::parse(root["plot"], options))) return false;
+    output = Theme::builtin();
+    output.plot = options;
+#else
     bool modernElements = false;
     for (const char *screen : ThemeScreenKeys)
         for (JsonObjectConst element : root[screen].as<JsonArrayConst>()) {
@@ -98,6 +112,7 @@ bool ThemeParser::parse(const char* json, size_t bytes, Theme& output) {
     if (!candidateSlot || !referenceSlot) return false;
     Theme &candidate = candidateSlot.make([layout] { return Theme::defaults(layout); });
     if(root.containsKey("plot")&&(!root["plot"].is<JsonObjectConst>()||!PlotJson::parse(root["plot"],candidate.plot)))return false;
+    if (root.containsKey("filters") && !PlotJson::parseFilters(root["filters"], candidate.filters)) return false;
     const auto colors = root["colors"];
     if (!colors.isNull() && !colors.is<JsonObjectConst>()) return false;
     // Old generated files wrote all twelve palette entries, including the stock MATH in CH2's sky (#184).
@@ -121,10 +136,8 @@ bool ThemeParser::parse(const char* json, size_t bytes, Theme& output) {
     const auto math = colors["math"];
     if (!paletteColor("cursor", candidate.cursor) || !color(math, candidate.math)) return false;
     if (legacyStock && !math.isNull() && candidate.math == 0x38bdf8) candidate.math = Theme::StockMath;
-    for (auto& screen : candidate.elements) for (auto& e : screen)
-        e.color = e.color == 0x38bdf8 ? candidate.accent
-                  : e.color == 0xfacc15 ? candidate.channel1
-                  : e.color == 0xfb923c ? candidate.generator : candidate.foreground;
+    const auto palette = ThemeColors::of(candidate);
+    for (auto& screen : candidate.elements) for (auto& e : screen) e.color = palette.values[ThemeColors::followed(e.color)];
     for (unsigned mode = 0; mode < InstrumentModeCount; ++mode)
         if (!elements(root[ThemeScreenKeys[mode]], candidate.elements[mode])) return false;
     // An older firmware's stock DMM body (fonts included) first: the legacy check below then sees it as stock.
@@ -150,6 +163,7 @@ bool ThemeParser::parse(const char* json, size_t bytes, Theme& output) {
     }
     ThemeMigration::adoptStockScope(candidate); // An older firmware's stock Scope geometry.
     output = candidate;
+#endif
     return true;
 }
 }

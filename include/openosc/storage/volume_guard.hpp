@@ -12,6 +12,8 @@ class VolumeGuard : public LocalSectors {
     static constexpr uint32_t SealAddress = BlockJournal::MarkerAddress + 512;
     static constexpr uint32_t Seal = 0x3142434f; // OCB1
     static constexpr uint32_t Magic = 0x3147534f; // OSG1
+    // Filling one bank takes up to 15 s (222 blocks), more than half of an ordinary pass (WatchdogPolicy).
+    static constexpr uint32_t BothBanksMs = 60000;
     struct Entry { uint32_t sector, crc; };
     struct Manifest {
         uint32_t magic, volume, generation, sequence, rootSequence, fingerprint, identity, count, fonts;
@@ -35,16 +37,20 @@ public:
     bool verify(bool recover, bool bounded = true);
     bool readable() const { return readable_; }
     bool retryRoot(uint32_t fingerprint, bool& retry);
-private:
+protected:
     bool check();
+private:
     bool select();
     bool stockGeometry() const;
     static bool rootDirectory(const uint8_t* data, uint32_t cluster);
+    bool zeroedRoot(unsigned& prefix) const;
+    bool mergeRoot(unsigned prefix);
     bool prepareRoot();
     bool repairName();
     bool restoreFile();
     bool apply(uint32_t sector);
-    bool checkpoint();
+    bool checkpoint(); // False: the tree cannot be indexed. A bank that cannot be written is no failure.
+    bool store();
     bool collect();
     bool add(uint32_t sector);
     bool files(uint32_t cluster, bool fonts);

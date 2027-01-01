@@ -1,4 +1,5 @@
 #pragma once
+#include "openosc/acquisition/probe_attenuation.hpp"
 #include <cstdint>
 
 namespace openosc::decoding {
@@ -6,7 +7,9 @@ namespace openosc::decoding {
 // Scope is as it was. It is switched on by Analyze > Decoder > Protocol. `enabled` and `protocol` apart:
 // F4 Scope leaves the decoder (enabled 0) and keeps the protocol, view and parameters for the next time.
 // New protocols are appended: the IDs of the others never change.
-enum class Protocol : uint8_t { Off, Uart, I2c, Spi, Lin, Can, Rs232, Rs485, Dmx512, OneWire, Modbus, Ws2812, Ir, Mdio, Mavlink, Sbus, Crsf, Dshot, Dcf77, Sdi12, Smbus, Swd, Cjtag, I3c, Count };
+// Plugin: the packets of a running plugin (PluginSource). In force only while that plugin runs, outside the
+// protocols' tables, and never valid(): it is not saved, and leaving it puts the saved settings back.
+enum class Protocol : uint8_t { Off, Uart, I2c, Spi, Lin, Can, Rs232, Rs485, Dmx512, OneWire, Modbus, Ws2812, Ir, Mdio, Mavlink, Sbus, Crsf, Dshot, Dcf77, Sdi12, Smbus, Swd, Cjtag, I3c, Midi, Count, Plugin = 0xFF };
 enum class View : uint8_t { Annotations, Split, Table, Count };
 // Complete: the record shown is decoded whole (the capture waits for it). Live: a bit snapshot, then
 // the record released; only once its spike and memory owner are accepted (Protocols::liveAvailable).
@@ -143,6 +146,11 @@ struct Settings {
     uint32_t hash() const;
     // The channels the protocol reads (a bit each); the threshold and its line of each.
     unsigned sources() const;
+    // The channel whose unit the hysteresis is in (GitHub #324): the first line read.
+    unsigned hysteresisChannel() const { return sources() & 1 ? 0 : 1; }
+    // Whether the lines read share one probe type (GitHub #324): volts minus amperes, or one hysteresis
+    // in volts on one line and amperes on the other, means nothing. One line: always.
+    bool oneProbeType(scope::ProbeKind ch1, scope::ProbeKind ch2) const { return sources() != 3 || ch1 == ch2; }
     bool operator==(const Settings &o) const;
     bool operator!=(const Settings &o) const { return !(*this == o); }
 };
@@ -156,7 +164,7 @@ struct Protocols {
     // The event family of a protocol, as in protocols::protocolOf. SMBus shares 2 with I2C (its events are
     // I2C transactions), I3C too (with kinds of its own). UART, RS-232, RS-485 and SDI-12 share
     // 1 (SDI-12 with kinds of its own: the 16 families are all taken). Other active protocols have
-    // distinct families; 0 is Off.
+    // distinct families, a plugin's packets too; 0 is Off.
     static unsigned family(Protocol protocol);
     static bool liveAvailable() { return false; } // Until the snapshot spike and its owner are accepted.
     static const char *name(Protocol protocol);

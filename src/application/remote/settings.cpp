@@ -32,10 +32,13 @@ int16_t ApplicationController::remoteSetting(const char *path, const char *value
     if (!setting) return -224;
     // Headless (no display): no view to apply a setting to. Where the keys are refused too: a Bode
     // sweep's settings, a calibration, AutoSetup, a shutdown or Recovery.
+#if defined(OPENOSC_LITE)
+    if (!uiReady_ || data_.zeroBusy() || data_.interleaveMeasurement().active() || autoBusy() ||
+#else
     if (!uiReady_ || data_.zeroBusy() || data_.interleaveMeasurement().active() || autoBusy() || bodeOwns() ||
+#endif
         shutdown_ != ShutdownAction::None || recoveryPending_) return -221;
     const bool runMode = SettingPaths::runMode(*setting);
-    if (runMode && remote_) return -221; // Remote keeps 200 MHz and the user's profile (SYST:CORE).
     Preferences chosen;
     bool changes = false;
     if (const auto status = SettingPaths::choose(prefs_, *setting, value, chosen, changes); status != SettingPaths::Status::Ok) return code(status);

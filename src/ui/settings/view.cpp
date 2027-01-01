@@ -37,13 +37,14 @@ int SettingsView::menu(const SettingsMenu &menu, const SettingsProperties &rows,
     breadcrumb(menu);
     int firstY = 54;
     const auto shown = menu.page();
-    const TextId id = shown == SettingsPage::Theme ? (rows.preferences().useBuiltinTheme() ? TextId::ThemeBuiltIn : TextId::ThemeCustom)
-        : shown == SettingsPage::Performance ? TextId::HeaderPerformance
+    const TextId id = shown == SettingsPage::Performance ? TextId::HeaderPerformance
         : shown == SettingsPage::Power ? TextId::HeaderPower
         : shown == SettingsPage::Calibration ? TextId::HeaderCalibration
         : shown == SettingsPage::Gain ? TextId::HeaderGain
         : shown == SettingsPage::Interleave ? TextId::HeaderInterleave
+#if !defined(OPENOSC_LITE)
         : shown == SettingsPage::ScopeKeys ? TextId::HeaderScopeKeys
+#endif
         : shown == SettingsPage::KeyGuide ? KeyGuide::modeName(rows.mode()) : TextId::Count; // Whose keys.
     const char *header = shown == SettingsPage::Files ? persistence : id != TextId::Count ? tr(id) : nullptr;
     if (header) { // One line: the header's shorter version, then IBM Plex 11 condensed, then an ellipsis.

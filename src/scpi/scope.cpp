@@ -18,7 +18,8 @@ constexpr const char *SettingFields[] = {
     "TRIG:EDGE:NREJ", "TRIG:POS", "ACQ:MDEP", "ACQ:ROLL", "ACQ:INT",
     "CHAN1:DISP", "CHAN1:COUP", "CHAN1:PROB", "CHAN1:SCAL", "CHAN1:OFFS",
     "CHAN2:DISP", "CHAN2:COUP", "CHAN2:PROB", "CHAN2:SCAL", "CHAN2:OFFS",
-    "TRIG:MODE", "TRIG:WHEN", "TRIG:TIME:LOW", "TRIG:TIME:UPP", "TRIG:LEV:LOW", "TRIG:LEV:HIGH"
+    "TRIG:MODE", "TRIG:WHEN", "TRIG:TIME:LOW", "TRIG:TIME:UPP", "TRIG:LEV:LOW", "TRIG:LEV:HIGH",
+    "CHAN1:UNIT", "CHAN2:UNIT" // GitHub #324, last: clients may read the fields by position.
 };
 }
 
@@ -144,6 +145,14 @@ bool Engine::scopeCommand(const Command &c) {
     } else if (match("ACQuire:SRATe")) {
         if (!c.query) error(-108);
         else { const auto *m = backend_.configuration(); if (m) number(m->samplesPerSecond.value()); else error(-230, true); }
+#if defined(OPENOSC_LITE)
+    } else if (match("TRIGger:MODE")) { // The trigger type (GitHub #133, #82): EDGE, PULSe width, RUNT, SLOPe.
+        static constexpr const char *Words[] = {"EDGE", "PULSe", "RUNT", "SLOPe"}, *Replies[] = {"EDGE", "PULS", "RUNT", "SLOP"};
+        static_assert(std::size(Words) == unsigned(scope::TriggerType::Video), "every type before Video");
+        if (c.query) reply("%s", Replies[unsigned(request.trigger.type)]);
+        else { unsigned t = 0; while (t < std::size(Words) && !Header::word(c.argument, Words[t])) ++t;
+            if (t == std::size(Words)) error(-224); else { request.trigger.type = scope::TriggerType(t); apply(request); } }
+#else
     } else if (match("TRIGger:MODE")) { // The trigger type (GitHub #133, #82): EDGE, PULSe width, RUNT, SLOPe, VIDeo.
         static constexpr const char *Words[] = {"EDGE", "PULSe", "RUNT", "SLOPe", "VIDeo"}, *Replies[] = {"EDGE", "PULS", "RUNT", "SLOP", "VID"};
         if (c.query) reply("%s", Replies[unsigned(request.trigger.type)]);
@@ -168,6 +177,7 @@ bool Engine::scopeCommand(const Command &c) {
             const unsigned lines = scope::TriggerSettings::videoLines(request.trigger.videoStandard);
             if (!(value >= 1 && value <= lines) || value != std::floor(value)) error(-222);
             else { request.trigger.videoLine = uint16_t(value); apply(request); } } }
+#endif
     } else if (match("TRIGger:POLarity")) { // The qualified trigger's polarity: the edge slope's field.
         if (c.query) reply("%s", request.trigger.edge == scope::Edge::Rising ? "POS" : "NEG");
         else { if (Header::word(c.argument, "POSitive")) request.trigger.edge = scope::Edge::Rising;
@@ -185,6 +195,12 @@ bool Engine::scopeCommand(const Command &c) {
             const double ns = std::round(value * 1e9);
             if (!(ns >= scope::TriggerSettings::MinimumNs && ns <= scope::TriggerSettings::MaximumNs)) error(-222);
             else { limit = uint32_t(ns); apply(request); } } }
+    } else if (match("TRIGger:HOLDoff")) { // Seconds; 0 off.
+        if (c.query) number(request.trigger.holdoffUs / 1e6);
+        else { double value; if (argument(c, value, Header::Unit::Time)) {
+            const double us = std::round(value * 1e6);
+            if (value && !(us >= scope::TriggerSettings::MinimumHoldoffUs && us <= scope::TriggerSettings::MaximumHoldoffUs)) error(-222);
+            else { request.trigger.holdoffUs = uint32_t(us); apply(request); } } }
     } else if (match("TRIGger:LEVel:HIGH") || match("TRIGger:LEVel:LOW")) { // The band of RUNT and SLOPe.
         const bool high = match("TRIGger:LEVel:HIGH");
         const bool primaryHigh = request.trigger.level >= request.trigger.level2;
@@ -196,7 +212,7 @@ bool Engine::scopeCommand(const Command &c) {
         else { const auto &ch = metadata->channels[unsigned(request.trigger.channel)];
             const double scale = ch.voltsPerCode * ch.probeNumerator / ch.probeDenominator;
             if (c.query) number((field - ch.zeroCode) * scale);
-            else { double value; if (argument(c, value, Header::Unit::Voltage)) {
+            else { double value; if (argument(c, value, channelUnit(ch.probeKind))) {
                 const double code = value / scale + ch.zeroCode;
                 if (!(code >= -128 && code <= 127)) error(-222);
                 else {
@@ -230,7 +246,7 @@ bool Engine::scopeCommand(const Command &c) {
         else { const auto &ch = metadata->channels[unsigned(request.trigger.channel)];
             const double scale = ch.voltsPerCode * ch.probeNumerator / ch.probeDenominator;
             if (c.query) number((request.trigger.level - ch.zeroCode) * scale);
-            else { double value; if (argument(c, value, Header::Unit::Voltage)) { const double code = value / scale + ch.zeroCode;
+            else { double value; if (argument(c, value, channelUnit(ch.probeKind))) { const double code = value / scale + ch.zeroCode;
                 if (code < -128 || code > 127) error(-222); else { request.trigger.level = std::lround(code); apply(request, true); } } } }
     } else return false;
     return true;

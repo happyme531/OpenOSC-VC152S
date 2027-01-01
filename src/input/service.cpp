@@ -26,6 +26,7 @@ volatile uint32_t physicalKeys = 0;
 // the SysTick tick, the only caller that is not in a CriticalSection.
 volatile uint32_t injectedKeys=0, injectedUntil=0;
 volatile bool injectedOwed=false; // The injection's events are not all taken yet; written by the foreground only.
+uint32_t takenAt=0; // The last event's own time (take); the foreground's.
 void release(uint32_t now) { if (injectedKeys && int32_t(now-injectedUntil)>=0) injectedKeys=0; }
 uint32_t sampled(uint32_t now) {
     release(now);
@@ -60,16 +61,20 @@ extern "C" void PendSV_Handler() {
 void InputService::tick(uint32_t now) { if (enabled) input.sample(sampled(now),now); else release(now); }
 #endif
 uint32_t InputService::keys() { return input.keys(); }
-bool InputService::activity() { return input.activity(); }
-bool InputService::take(TimedKeyEvents &event) { return input.take(event); }
+uint32_t InputService::activity() { return input.activity(); }
+bool InputService::take(TimedKeyEvents &event) {
+    if (!input.take(event)) return false;
+    takenAt=event.at;
+    return true;
+}
 bool InputService::overflowed() { return input.dropped()!=0; }
 void InputService::suppress() {
     CriticalSection guard;
     input.reset(sampled(Board::milliseconds()),Board::milliseconds());
 }
-void InputService::wake() {
+void InputService::wake(uint32_t taken) {
     CriticalSection guard;
-    input.wake(sampled(Board::milliseconds()),Board::milliseconds());
+    input.wake(sampled(Board::milliseconds()),Board::milliseconds(),taken);
 }
 bool InputService::powerHold(uint32_t &elapsed) { return input.powerHold(elapsed); }
 bool InputService::inject(uint32_t key, uint32_t ms) {
@@ -87,5 +92,11 @@ bool InputService::injecting() {
     if (injectedOwed && (uint32_t(Board::milliseconds()-injectedUntil)<KeyGestures::DebounceMs || input.pending())) return true;
     injectedOwed=false;
     return false;
+}
+bool InputService::physicalSince(uint32_t since) {
+    // A longer stroke is a hold and gives no tap (KeyGestures).
+    constexpr uint32_t Tap=KeyGestures::HoldMs+2*KeyGestures::DebounceMs;
+    const uint32_t now=Board::milliseconds(), age=now-takenAt, released=now-injectedUntil; // Ages: the counter may wrap.
+    return !injectedKeys && now-since>=age && released>age && released-age>Tap;
 }
 } // namespace openosc

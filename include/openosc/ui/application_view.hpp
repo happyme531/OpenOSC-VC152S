@@ -3,7 +3,9 @@
 #include "openosc/companion/wireless_glyph.hpp"
 #include "openosc/settings/tooltips.hpp"
 #include "openosc/ui/components/profile_glyph.hpp"
+#if !defined(OPENOSC_LITE)
 #include "openosc/ui/components/bode_view.hpp"
+#endif
 #include "openosc/settings/scope_appearance.hpp"
 #include "openosc/ui/components/scope_styles.hpp"
 #include "openosc/ui/scope/controls.hpp"
@@ -12,13 +14,21 @@
 #include "openosc/ui/screens/scope_screen.hpp"
 #include "openosc/ui/editors/frequency_editor.hpp"
 #include "openosc/ui/editors/text_keyboard.hpp"
+#if !defined(OPENOSC_LITE)
+#include "openosc/ui/format/qc_statistics_view.hpp"
+#endif
+#if !defined(OPENOSC_LITE)
+#include "openosc/ui/editors/cutoff_keypad.hpp"
+#endif
 #include "openosc/ui/editors/property_list.hpp"
 #include "openosc/ui/settings/view.hpp"
 #include "openosc/ui/components/choice_popup.hpp"
 #include "openosc/ui/components/battery_indicator.hpp"
 #include "openosc/ui/components/record_overview.hpp"
 #include "openosc/ui/images/browser.hpp"
+#if !defined(OPENOSC_LITE)
 #include "openosc/ui/components/session_trend.hpp"
+#endif
 #include "openosc/ui/components/menu_content.hpp"
 #include "openosc/ui/components/text_fit.hpp"
 #include "openosc/ui/components/power_hold_overlay.hpp"
@@ -36,6 +46,13 @@ public:
     bool scopeReadouts(const scope::ReadoutResult &result, const ui::ReadoutState &state) { return scope_.readouts(result, state); }
     bool scopeReadoutsPainted() const { return scope_.readoutsPainted(); }
     void scopeFooterPage() { scope_.nextFooterPage(); }
+    // The cursor lines and the active one: the plot and the values in the footer take them at once.
+    void cursorLines(const plot::CursorOptions &cursors);
+    void cursorFocus(plot::CursorLine line);
+#if OPENOSC_PLUGINS
+    // A plugin's part of the Scope (plot::PluginLayer): its numbers, and with `plot` its curve or marks.
+    void pluginChanged(bool plot);
+#endif
     const ui::ScopeFooter &scopeFooter() const { return host_.scopeFooter(); } // Its pages and basis indicator.
     void scopeAutoSetup(bool active) { scope_.autoSetup(active); refreshIndicators(); }
     void scopeCalibrating(bool active) { scope_.calibrating(active); refreshIndicators(); }
@@ -44,6 +61,7 @@ public:
     // drawn (not under a menu, not Decoder only: projection, readouts and prepareColumns need it).
     bool overlayActive() const { return host_.overlayActive(); }
     bool traceDrawn() const { return host_.traceDrawn(); }
+#if !defined(OPENOSC_LITE)
     // The protocol decoder's view (ScreenHost::decoder), then what it shows: the table (with its
     // info row) and, under the trace, the result of the record the trace shows (DecodeJob::shows).
     void decoder(bool shown, decoding::View view) { host_.decoder(shown, view); } // The same state: nothing.
@@ -51,7 +69,12 @@ public:
     void decoderResults(const ui::DecodeTable::Content &table, const char *info, const decoding::ResultSet *traced);
     const ui::DecodeTable &decodeTable() const { return host_.decodeTable(); }
     const ui::DecodeStrip &decodeStrip() const { return host_.decodeStrip(); }
+#endif
     void scopeSettings(const scope::FrameMetadata &metadata, unsigned channel) { scope_.settings(metadata, channel); }
+    // A changed view that no stored record can redraw: the trace on show, its cards and the overview follow it.
+    void previewScopeWindow();
+    // Then the channels' and the trigger's next positions (plot::Model::previewPositions).
+    void previewScopePositions(const scope::FrameMetadata *next, const scope::TriggerSettings *trigger);
     void scopeContext(unsigned channel, plot::Focus focus, bool panReverse = false, bool math = false) {
         scope_.context(channel, focus, panReverse, math);
     }
@@ -76,6 +99,7 @@ public:
     // without rebuilding anything (record, HOLD, zoom, readouts stay). The same value is a no-op.
     void scopeAppearance(const ScopeAppearance &appearance);
     const ScopeAppearance &scopeAppearance() const { return scopeAppearance_; }
+    const Theme &scopeTheme() const { return scopeTheme_; } // The base theme under the Scope's appearance.
     void multimeter(const dmm::Result &result, bool held, DataStatus status,
                     const dmm::Statistics *statistics = nullptr) { multimeter(result, held, status, ui::MeterContext{statistics}); }
     void multimeter(const dmm::Result &result, bool held, DataStatus status, const ui::MeterContext &context);
@@ -113,6 +137,10 @@ public:
     const ui::AnalogDial &dial() { return host_.dial(); }
     const ui::MeterLook &meterLook() const { return meter_.look(); } // The DMM look in force (tests).
     const lv_area_t &meterReadingBox() const { return meter_.readingBox(); } // The reading row's box (tests).
+    void streamOverview(const scope::FrameMetadata *metadata) {
+        if (metadata) overview_.wholeRecord(*metadata);
+        else overview_.update(host_.waveform().model(), host_.channelView());
+    }
     const ui::RecordOverview &recordOverview() const { return overview_; }
     lv_obj_t *element(ElementId id) { return host_.elements().get(id); }
     void properties(const ui::PropertyList &properties, unsigned selected); // Browsing on `selected`.
@@ -120,12 +148,24 @@ public:
     void frequencyEditor(const ui::FrequencyEditor &editor);
     // A line typed on the on-screen keyboard (a Wi-Fi password), for `target` (the network).
     void keyboard(ui::TextRef title, const char *target, const ui::TextKeyboard &keyboard);
+#if !defined(OPENOSC_LITE)
+    // QC check > Statistics (ui::QcStatisticsView): four lines, the histogram (the limits marked, the
+    // bins outside them in red) and the footer.
+    void qcStatistics(const ui::QcStatisticsView &view);
+    // Settings > Display > Appearance > Theme while the themes are read: "Loading themes  12/34" over a gauge.
+    void themesLoading(const char *title, unsigned done, unsigned total);
+#endif
+    // Channel > Filter > Cutoff (ui::CutoffKeypad): the number typed and its unit, the keys, the range.
+#if !defined(OPENOSC_LITE)
+    void cutoffKeypad(const char *title, const ui::CutoffKeypad &keypad);
+#endif
     void settings(const ui::SettingsMenu &menu, const ui::SettingsProperties &rows, const ui::PropertyNavigator &navigator,
                   const char *persistence);
     void information(const ui::SettingsMenu &menu, const DeviceInfo &info);
     void memory(const ui::SettingsMenu &menu, const MemoryReport &report);
     void images(const ui::ImageList &images);
     void imagePreview(const char *name,const uint16_t *pixels, bool fullSize = false, const char *keys = "");
+#if !defined(OPENOSC_LITE)
     // The saved DMM sessions (GitHub #144): their list, and one's trend in the menu box, titled with
     // its file, drawn by `view` (the caller's, outside this object). Built once (rebuild, or after
     // another menu) and then only redrawn; sessionsClosed() deletes its object before `view` goes.
@@ -134,8 +174,11 @@ public:
     void captures(const ui::ImageList &list); // Settings > Files & USB > Waveforms (GitHub #186).
     void sessionTrend(const char *name, ui::SessionTrendView &view, const ui::SessionTrendData &data, bool rebuild = false);
     void sessionsClosed();
+#endif
     void releaseHiddenMenu();
+#if !defined(OPENOSC_LITE)
     const ui::SessionTrendView *sessionTrendView() const { return sessionTrendLive_ ? sessionTrend_ : nullptr; } // Tests.
+#endif
     // Notice: which notice is on show, for the screenshot's own (dismissed before the next capture).
     enum class Notice : uint8_t { None, General, ScreenshotSaved, AwgLoading };
     // A transient notice of its kind (GitHub #108): nothing at all when Settings hides that kind.
@@ -149,8 +192,9 @@ public:
     void menuContrast(MenuContrast contrast) { menuContrast_ = contrast; }
     MenuContrast menuContrast() const { return menuContrast_; }
     const ui::MenuPalette &menuPalette() const { return menuPalette_; } // Of the menu drawn last (tests).
-    // Settings > Display > Swap CH1/CH2 (plot::ChannelView): the Scope's plot, footer, cards and top
-    // bar trigger tag follow at once, a held record included; nothing is captured or recomputed.
+    // Settings > Keys & tips > Scope shortcuts > Swap CH1/CH2 (plot::ChannelView): the Scope's plot,
+    // footer, cards and top bar trigger tag follow at once, a held record included; nothing is captured
+    // or recomputed.
     void channelView(const plot::ChannelView &view);
     const plot::ChannelView &channelView() const { return host_.channelView(); }
     lv_obj_t *menu() const { return menu_; } // Tests: the menu's box.
@@ -162,8 +206,10 @@ public:
     lv_obj_t *adjustment() const { return adjustment_; } // Tests.
     // The frequency response plot (GitHub #72), hidden until shown. Shown as a menu is: the
     // host's overlay (no Scope elements drawn under it, the keys' bar at the bottom), the menu box hidden.
+#if !defined(OPENOSC_LITE)
     ui::BodeView &bode() { return bode_; }
     void bodePlot(const ui::BodeViewData &data);
+#endif
     void powerHold(int percent, const char *title) { powerHold_.show(percent, title); } // PowerHold::percent; -1 hides.
     void uptime(uint64_t elapsedUs);
     void service(uint32_t now);
@@ -202,8 +248,10 @@ private:
     ui::ScreenHost host_;
     ui::BatteryIndicator battery_;
     ui::ImageBrowserView imageBrowser_{draftPreview_};
+#if !defined(OPENOSC_LITE)
     ui::SessionTrendView *sessionTrend_ = nullptr;
     bool sessionTrendLive_ = false; // Its object is in the menu box now (any other menu cleans it away).
+#endif
     ui::ScopeScreen scope_;
     ui::MeterScreen meter_;
     ui::GeneratorScreen generator_;
@@ -219,7 +267,11 @@ private:
     void refreshIndicators();
     void paintWireless(); // The wireless glyph's ink: muted while Idle, the accent otherwise.
     bool wirelessShown() const { return wireless_ != companion::Wireless::Hidden; }
+#if defined(OPENOSC_LITE)
+    bool overviewShown() const { return mode_ == MeasurementMode::Oscilloscope; }
+#else
     bool overviewShown() const { return mode_ == MeasurementMode::Oscilloscope && !bodeHeader_; }
+#endif
     void placeFps(bool force = false);
     void placeClock();
     void paintClock();
@@ -227,12 +279,14 @@ private:
     int statusRight_ = -1; // The pill edge the indicators were last laid out for.
     bool fpsWanted_ = false, fpsVisible_ = false;
     lv_obj_t *clock_ = nullptr;
+#if !defined(OPENOSC_LITE)
 #ifdef OPENOSC_APPLICATION
     ui::BodeView &bode_ = ui::bodeView(); // ITCM: outside main()'s stack frame.
 #else
     ui::BodeView bode_; // The native UI creates several independent views.
 #endif
     bool bodeHeader_ = false;
+#endif
     bool clockEnabled_ = false;
     // Where the glyph and the right side are: bit 0 the battery is a text display, bit 1 the clock slot
     // runs, bit 2 the wireless glyph shows (StatusBarLayout::clock/wifi). Readings, states and the

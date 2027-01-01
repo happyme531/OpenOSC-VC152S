@@ -9,12 +9,11 @@
 The English file defines every identifier. Other locales may omit strings (English is the fallback),
 except languages that locales/languages.json marks "complete". A text with two or more placeholders
 lists them in en.json under "args": the order the firmware passes them, kept whatever the wording. The generated catalog is a set of
-constant tables in flash, per language: one blob of NUL-terminated texts, the offset of every
-identifier's full text, and the offsets of the short and compact texts of the identifiers whose
-variants differ (a bitmap and a rank per 32 identifiers find them). A text that is the end of a
-longer one shares its bytes. A text identical to English's for the same identifier and variant is not
-stored again: a reserved offset names the English variant. Nothing is parsed or allocated on the
-instrument.
+constant tables in flash, per language: one blob of NUL-terminated texts and one entry per identifier.
+The entry is the offset of the text, or names the row that has the offset of each variant when they
+differ. A text that is the end of a longer one shares its bytes. A text identical to English's for the
+same identifier and variant is not stored again: a reserved offset names the English variant. Nothing
+is parsed or allocated on the instrument.
 """
 import argparse
 import json
@@ -60,6 +59,7 @@ class Entry:
     variants: dict            # variant -> text (only the ones the file gives)
     note: str = ""
     args: list = None         # en.json: the placeholders in the order format() takes them
+    lite: str = None          # Replacement when a feature named in the text is absent in LITE.
 
 
 @dataclass
@@ -70,7 +70,6 @@ class Locale:
     complete: bool
     path: Path
     entries: dict = field(default_factory=dict)
-    default_build: bool = True  # languages.json "default_build": in the default STM32 application image.
 
 
 def camel(key):
@@ -146,19 +145,21 @@ def load_locale(path, complete):
             value = {"full": value}
         if not isinstance(value, dict) or "full" not in value:
             raise LocaleError(f"{where}: a text or an object with \"full\" is required")
-        unknown = set(value) - set(VARIANTS) - {"note", "args"}
+        unknown = set(value) - set(VARIANTS) - {"note", "args", "lite"}
         if unknown:
             raise LocaleError(f"{where}: unknown field(s) {', '.join(sorted(unknown))}")
         variants = {v: value[v] for v in VARIANTS if v in value}
         for variant, text in variants.items():
             check_text(text, f"{where}.{variant}")
         note = value.get("note", "")
-        if note and not isinstance(note, str):
+        if not isinstance(note, str):
             raise LocaleError(f"{where}.note: a string is required")
         args = value.get("args")
         if args is not None and (not isinstance(args, list) or not all(isinstance(a, str) for a in args)):
             raise LocaleError(f"{where}.args: a list of placeholder names is required")
-        locale.entries[key] = Entry(variants, note, args)
+        if "lite" in value:
+            check_text(value["lite"], f"{where}.lite")
+        locale.entries[key] = Entry(variants, note, args, value.get("lite"))
     return locale
 
 
@@ -169,11 +170,10 @@ def load():
     listed = registry["languages"]
     for item in listed:
         if not isinstance(item, dict) or not isinstance(item.get("code"), str) or not item["code"] \
-                or not isinstance(item.get("complete", False), bool) \
-                or not isinstance(item.get("default_build", True), bool):
+                or not isinstance(item.get("complete", False), bool):
             raise LocaleError(f"languages.json: each language is an object with a \"code\" text and an optional "
-                              f"\"complete\" and \"default_build\" true or false, found {item!r}")
-    if not listed or listed[0].get("code") != "en" or listed[0].get("default_build", True) is not True:
+                              f"\"complete\" true or false, found {item!r}")
+    if not listed or listed[0].get("code") != "en":
         raise LocaleError("languages.json: English (en) is the first language, the fallback and in every build")
     locales = []
     for item in listed:
@@ -182,7 +182,6 @@ def load():
         if not path.exists():
             raise LocaleError(f"languages.json: {code}: {path.relative_to(ROOT)} is missing")
         locales.append(load_locale(path, bool(item.get("complete", False))))
-        locales[-1].default_build = item.get("default_build", True)
     codes = [l.code for l in locales]
     if len(set(codes)) != len(codes):
         raise LocaleError("languages.json: a language is listed twice")
@@ -193,9 +192,9 @@ def load():
     return locales
 
 
-def selected_locales(codes, locales=None):
+def selected_locales(codes):
     """English and the registered languages `codes` names, in menu order."""
-    locales = locales or load()
+    locales = load()
     unknown = [code for code in codes if not any(locale.code == code for locale in locales)]
     if unknown:
         raise LocaleError(f"unknown language(s) {', '.join(map(repr, unknown))}")
@@ -207,23 +206,24 @@ def release_locales(language):
     return selected_locales([language])
 
 
-def build_locales(environment):
-    """The languages of an STM32 application image, or None for the committed catalog (every language).
+def build_locales(environment, *, lite=False):
+    """The languages of an STM32 application image.
 
     OPENOSC_RELEASE_LANGUAGE=<code>: a release image, English and that language.
     OPENOSC_LANGUAGES=<code>,<code>: a development image with English and the listed languages.
-    Neither: the default image, every language that languages.json does not mark "default_build": false
-    (a language whose tables do not fit beside all the others)."""
+    Neither: English alone (the tables of every language together do not fit in flash)."""
     release, listed = environment.get("OPENOSC_RELEASE_LANGUAGE"), environment.get("OPENOSC_LANGUAGES")
     if release and listed:
         raise LocaleError("set OPENOSC_RELEASE_LANGUAGE or OPENOSC_LANGUAGES, not both")
-    if release:
-        return release_locales(release)
-    locales = load()
-    if listed:
-        return selected_locales([code.strip() for code in listed.split(",") if code.strip()], locales)
-    default = [locale for locale in locales if locale.default_build]
-    return None if len(default) == len(locales) else default
+    locales = release_locales(release) if release else selected_locales(
+        [code.strip() for code in (listed or "").split(",") if code.strip()])
+    if lite:
+        for locale in locales:
+            for entry in locale.entries.values():
+                if entry.lite is not None:
+                    # Shorter FULL labels can also refer to the removed feature.
+                    entry.variants = {"full": entry.lite}
+    return locales
 
 
 def order(entry, key):
@@ -259,7 +259,10 @@ def validate(locales):
             if locale is not english and entry.args is not None:
                 problems.append(f"{locale.path.name}: {key}: \"args\" belongs to en.json only")
             expected = sorted(placeholders(english.entries[key].variants["full"], key))
-            for variant, text in entry.variants.items():
+            variants = dict(entry.variants)
+            if entry.lite is not None:
+                variants["lite"] = entry.lite
+            for variant, text in variants.items():
                 try:
                     found = placeholders(text, f"{locale.path.name}: {key}.{variant}")
                 except LocaleError as error:
@@ -334,19 +337,19 @@ def c_string(text):
 class Table:
     """A language's generated tables (see the module description and include/openosc/i18n/catalog.hpp)."""
     data: bytes               # The NUL-terminated texts; offset 0 is the empty string.
-    full: list                # The full text's offset of every identifier.
-    alternates: list          # Short and compact offsets of each identifier in `keys`, in identifier order.
-    keys: list                # One bit per identifier whose short or compact text differs from its full text.
-    ranks: list               # Per bitmap word: the identifiers with alternates before it.
+    entries: list             # Every identifier's offset, or the reserved value of its row in `alternates`.
+    alternates: list          # Rows of full, short and compact offsets, then rows of full and short ones.
+    compact: int              # Values in the rows that have a compact offset.
     width: int                # Bytes per offset: 2 or 4.
 
     def size(self):
-        return len(self.data), (len(self.full) + len(self.alternates)) * self.width + 4 * len(self.keys) + 2 * len(self.ranks)
+        return len(self.data), (len(self.entries) + len(self.alternates)) * self.width
 
 
-def sentinel(width, variant):
-    """The reserved offset that names English's text of the same identifier in `variant` (0..2)."""
-    return (1 << (8 * width)) - 1 - variant
+def sentinel(width, index):
+    """The reserved value that names English's text of the same identifier in variant `index` (0..2),
+    or from 3 on the row that starts at `index` - 3 in the language's alternates."""
+    return (1 << (8 * width)) - 1 - index
 
 
 def shared_suffixes(texts):
@@ -396,28 +399,25 @@ def blob(locale, english, keys, orders):
             if kind == "text":
                 stored.append(value)
     data, place = shared_suffixes(stored)
-    width = 2 if len(data) <= sentinel(2, len(VARIANTS) - 1) else 4
+    # A row ends with the last variant that differs from the one before it.
+    length = {k: 3 if texts[k][2] != texts[k][1] else 2 if texts[k][1] != texts[k][0] else 1 for k in keys}
+    rows = [k for variants in (3, 2) for k in keys if length[k] == variants]
+    width = 2 if len(data) + sum(length[k] for k in rows) <= sentinel(2, len(VARIANTS) - 1) else 4
 
     def offset(key, variant):
         kind, value = source(key, variant)
         return place[value] if kind == "text" else sentinel(width, value)
 
-    full, alternates = [], []
-    bits = [0] * ((len(keys) + 31) // 32)
-    for index, key in enumerate(keys):
-        full.append(offset(key, 0))
-        if texts[key][1] != texts[key][0] or texts[key][2] != texts[key][0]:
-            bits[index // 32] |= 1 << (index % 32)
-            alternates += [offset(key, 1), offset(key, 2)]
-    ranks, before = [], 0
-    for word in bits:
-        ranks.append(before)
-        before += bin(word).count("1")
-    return Table(data, full, alternates, bits, ranks, width)
+    alternates, start = [], {}
+    for key in rows:
+        start[key] = len(alternates)
+        alternates += [offset(key, variant) for variant in range(length[key])]
+    entries = [sentinel(width, len(VARIANTS) + start[key]) if key in start else offset(key, 0) for key in keys]
+    return Table(data, entries, alternates, sum(length[k] for k in rows if length[k] == 3), width)
 
 
-def numbers(values, per_line=24, form=str):
-    return ["    " + ", ".join(map(form, values[i:i + per_line])) + "," for i in range(0, len(values), per_line)]
+def numbers(values, per_line=24):
+    return ["    " + ", ".join(map(str, values[i:i + per_line])) + "," for i in range(0, len(values), per_line)]
 
 
 def chunks(data, width=96):
@@ -462,7 +462,7 @@ def render(locales, default_language="en"):
                "} // namespace openosc::i18n", ""]
 
     tables = [("", locale) for locale in locales] + [("pseudo", pseudo_locale(english))]
-    sizes = {}
+    sizes, records = {}, []
     body = ["// Generated by scripts/i18n.py from locales/*.json: do not edit.",
             "#include \"openosc/i18n/catalog.hpp\"", "", "namespace openosc::i18n {", "namespace {"]
     for kind, locale in tables:
@@ -472,31 +472,25 @@ def render(locales, default_language="en"):
         sizes[locale.code] = table.size()
         if kind:
             body.append("#if defined(OPENOSC_I18N_PSEUDO)")
-        body.append(f"// {locale.english}: {len(table.data)} bytes of text, {sum(bin(w).count('1') for w in table.keys)} "
-                    f"identifiers with shorter variants.")
+        shorter = table.compact // 3 + (len(table.alternates) - table.compact) // 2
+        body.append(f"// {locale.english}: {len(table.data)} bytes of text, {shorter} identifiers with shorter variants.")
         body.append(f"constexpr char Text_{ident}[] =")
         for line in chunks(table.data):
             body.append(f"    \"{line}\"")
         body[-1] += ";"
-        body.append(f"constexpr {width} Full_{ident}[TextCount] = {{")
-        body += numbers(table.full)
+        body.append(f"constexpr {width} Entries_{ident}[TextCount] = {{")
+        body += numbers(table.entries)
         body.append("};")
         body.append(f"constexpr {width} Alternates_{ident}[] = {{")
         body += numbers(table.alternates) if table.alternates else ["    0,"]
         body.append("};")
-        body.append(f"constexpr uint32_t AlternateKeys_{ident}[AlternateWords] = {{")
-        body += numbers(table.keys, 8, lambda w: f"0x{w:08x}")
-        body.append("};")
-        body.append(f"constexpr uint16_t AlternateRanks_{ident}[AlternateWords] = {{")
-        body += numbers(table.ranks)
-        body.append("};")
+        records.append((kind, f"    {{\"{c_string(locale.code)}\", \"{c_string(displayed(locale.name))}\", Text_{ident}, "
+                              f"sizeof Text_{ident}, Entries_{ident}, Alternates_{ident}, {len(table.alternates)}, "
+                              f"{table.compact}, sizeof Entries_{ident}[0]}},"))
         if kind:
             body.append("#endif")
     body += ["} // namespace", "", "const Catalog Catalogs[] = {"]
-    for kind, locale in tables:
-        ident = re.sub(r"[^A-Za-z0-9]", "_", locale.code)
-        line = (f"    {{\"{c_string(locale.code)}\", \"{c_string(displayed(locale.name))}\", Text_{ident}, sizeof Text_{ident}, "
-                f"Full_{ident}, Alternates_{ident}, AlternateKeys_{ident}, AlternateRanks_{ident}, sizeof Full_{ident}[0]}},")
+    for kind, line in records:
         if kind:
             body += ["#if defined(OPENOSC_I18N_PSEUDO)", line, "#endif"]
         else:

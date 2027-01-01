@@ -1,6 +1,7 @@
 #include "openosc/acquisition/frontend.hpp"
 #include "openosc/acquisition/ranges.hpp"
 #include "openosc/acquisition/trigger_reference.hpp"
+#include "openosc/board/current.hpp"
 #include "openosc/platform/board.hpp"
 #include "openosc/platform/control_latch.hpp"
 #include "openosc/platform/usb_trace.hpp"
@@ -127,8 +128,7 @@ bool AnalogFrontend::scope(const FrontendSettings &settings, int16_t triggerLeve
                 word |= 1U << (6 + c);
             word |= ChannelEnable[c];
         }
-    scopeWord_ = word;
-    ControlLatch::write(scopeWord_ | (scopeMeterPowered_ ? MeterPower : 0));
+    applyWord(word | (scopeMeterPowered_ ? MeterPower : 0));
     usbtrace::mark(usbtrace::Tag::Latched);
     enablePath(settings.enabled[0] || settings.enabled[1]);
     setCoupling(settings.coupling[0] == Coupling::Dc, settings.coupling[1] == Coupling::Dc);
@@ -165,22 +165,37 @@ bool AnalogFrontend::scope(const FrontendSettings &settings, int16_t triggerLeve
     usbtrace::mark(usbtrace::Tag::FrontendEnd);
     return true;
 }
+void AnalogFrontend::applyWord(uint16_t word) {
+    // Range, interleave and DMM changes must preserve the independent ZT706S supply.
+    constexpr uint16_t mask = board::Current::GeneratorControlBits;
+    controlWord_ = (word & ~mask) | (controlWord_ & mask);
+    ControlLatch::write(controlWord_);
+}
+#if OPENOSC_BOARD == 706
+void AnalogFrontend::generatorPower(bool enabled) {
+    // Even before the first capture the latch must keep the instrument itself powered.
+    if (!controlWord_) controlWord_ = board::Current::BootPowerControlWord;
+    constexpr uint16_t mask = board::Current::GeneratorControlBits;
+    controlWord_ = (controlWord_ & ~mask) | (enabled ? mask : 0);
+    ControlLatch::write(controlWord_);
+}
+#endif
 void AnalogFrontend::scopeMeterPower(bool enabled) {
     if (scopeMeterPowered_ == enabled) return;
     scopeMeterPowered_ = enabled;
-    if (scopeActive_) ControlLatch::write(scopeWord_ | (enabled ? MeterPower : 0));
+    if (scopeActive_) applyWord((controlWord_ & ~MeterPower) | (enabled ? MeterPower : 0));
     else if (!enabled) multimeterOff(); // Scope is waiting for its first capture after a DMM screen.
 }
 void AnalogFrontend::multimeterOff() {
     initialize();
-    ControlLatch::write(ScopePower);
+    applyWord(ScopePower); // The scope word with both channels off.
     enablePath(false);
     scopeActive_ = false;
     scopeMeterPowered_ = false;
 }
-void AnalogFrontend::multimeter(uint16_t generatorBits) {
+void AnalogFrontend::multimeter() {
     initialize();
-    ControlLatch::write(MeterControl | MeterPower | generatorBits);
+    applyWord(MeterControl | MeterPower);
     enablePath(false);
     scopeActive_ = false;
     scopeMeterPowered_ = false;

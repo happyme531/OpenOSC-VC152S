@@ -13,7 +13,7 @@ namespace openosc::decoding {
 //   frame's DATA starts with FD (no BRS) / FB (BRS), 'e' added for a recessive ESI ("FBe 11 22").
 //   Detail: one event whole, line by line (indices, time, Fs, the edges' uncertainty, flags, the
 //   protocol's fields, the levels used, the result's quality in full, every element in HEX and ASCII, eight a line: a 64-byte FD frame
-//   takes eight. The first row of a DMX512 packet or SMBus transaction covers the length, points,
+//   takes eight. The first row of a DMX512 packet, MIDI SysEx or SMBus transaction covers the length, points,
 //   flags and elements of all its segments. CONT rows show their own segments). CAN
 //   frames are read through protocols::CanFdView only: format, ID, BRS/ESI/RRS/res
 //   (an FD frame has no RTR), both rates, the CRC whole (CRC-15/17/21 in 4/5/6 digits), the stuff count
@@ -75,6 +75,7 @@ public:
     static const char *statusWord(DecodeStatus status, bool brief);
     // A value with three significant digits and an SI prefix ("850ns", "12.4us", "100MS/s").
     static void quantity(double value, const char *unit, char *out, unsigned capacity);
-    static void millivolts(int64_t mv, char *out, unsigned capacity); // "-1.650V" (any int32 or uint32 mV)
+    // "-1.650V" (any int32 or uint32 mV); "-1.650A" for thousandths of an ampere (a current probe).
+    static void millivolts(int64_t mv, char *out, unsigned capacity, const char *unit = "V");
 };
 } // namespace openosc::decoding

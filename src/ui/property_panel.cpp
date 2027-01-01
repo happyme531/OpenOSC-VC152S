@@ -2,6 +2,7 @@
 #include "openosc/i18n/text.hpp"
 #include "openosc/ui/components/property_rows.hpp"
 #include "openosc/ui/scope/format.hpp"
+#include "openosc/ui/scope/channel_filter.hpp"
 #include "openosc/ui/components/menu_row.hpp"
 #include "openosc/ui/components/text_fit.hpp"
 #include "openosc/ui/fonts.hpp"
@@ -143,6 +144,142 @@ void ApplicationView::keyboard(ui::TextRef title, const char *target, const ui::
                                                        ui::TextPolicy::faces(font(12), font(11), true), widths[i] - 4, 16));
     }
 }
+#if !defined(OPENOSC_LITE)
+void ApplicationView::qcStatistics(const ui::QcStatisticsView &view) {
+    using S = dmm::QcStatistics;
+    menuFrame(view.title, true);
+    constexpr int Left = 10, Width = 284;
+    const auto box = [this](int x, int y, int w, int h, uint32_t color) {
+        auto *b = lv_obj_create(menu_);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_pos(b, x, y);
+        lv_obj_set_size(b, std::max(w, 1), std::max(h, 1));
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(color), 0);
+    };
+    static constexpr uint32_t Capable = 0x22c55e, Marginal = 0xf59e0b, Poor = 0xef4444;
+    for (unsigned i = 0; i < 4; ++i) {
+        const char *text = i < 3 ? view.lines[i] : view.comment;
+        if (!text || !text[0]) continue;
+        auto *line = label(menu_, text, Left, 26 + int(i) * 16);
+        lv_obj_set_size(line, Width, 16);
+        lv_obj_set_style_text_font(line, font(12), 0);
+        if (i == 3 && ui::TextFit::width(text, font(12)) > Width) { // The verdict: the 11 px face, then scrolling.
+            lv_obj_set_style_text_font(line, font(11), 0);
+            if (ui::TextFit::width(text, font(11)) > Width) lv_label_set_long_mode(line, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+        }
+        uint32_t color = menuPalette_.text;
+        if (i == 3) color = view.capability == S::Capability::Capable ? Capable : view.capability == S::Capability::Marginal ? Marginal
+                          : view.capability == S::Capability::Poor ? Poor : menuPalette_.secondary;
+        lv_obj_set_style_text_color(line, lv_color_hex(color), 0);
+    }
+    // The histogram: a column per bin, the limits (bins InsideFirst .. InsideLast) between two lines.
+    constexpr int Top = 94, Height = 66;
+    auto *frame = lv_obj_create(menu_);
+    lv_obj_remove_style_all(frame);
+    lv_obj_set_pos(frame, Left, Top);
+    lv_obj_set_size(frame, Width, Height);
+    lv_obj_set_style_border_width(frame, 1, 0);
+    lv_obj_set_style_border_color(frame, lv_color_hex(menuPalette_.frame), 0);
+    uint32_t most = 0;
+    for (const auto n : view.bins) most = std::max(most, n);
+    const auto x = [](unsigned bin) { return Left + 2 + int(bin) * (Width - 4) / int(S::Bins); };
+    for (unsigned i = 0; i < S::Bins && most; ++i) {
+        if (!view.bins[i]) continue;
+        const int h = std::max(1, int(uint64_t(view.bins[i]) * (Height - 6) / most));
+        const bool inside = i >= S::InsideFirst && i <= S::InsideLast;
+        box(x(i) + 1, Top + Height - 2 - h, x(i + 1) - x(i) - 2, h, inside ? menuPalette_.accent : Poor);
+    }
+    box(x(S::InsideFirst), Top + 2, 1, Height - 4, menuPalette_.secondary);
+    box(x(S::InsideLast + 1), Top + 2, 1, Height - 4, menuPalette_.secondary);
+    if (view.nominal) for (int y = Top + 2; y < Top + Height - 2; y += 6) box(x(S::Bins / 2), y, 1, 3, menuPalette_.secondary);
+    const auto mark = [&](const char *text, int at) {
+        auto *m = label(menu_, text, at, Top + 2);
+        lv_obj_set_style_text_font(m, font(12), 0);
+        lv_obj_set_style_text_color(m, lv_color_hex(Poor), 0);
+    };
+    if (view.below) mark("<", Left + 3);
+    if (view.above) mark(">", Left + Width - 10);
+    const bool wide = ui::TextFit::width(view.footer, font(12)) > int(Width);
+    auto *footer = label(menu_, wide ? view.footerShort : view.footer, Left, Top + Height + 3);
+    lv_obj_set_size(footer, Width, 16);
+    lv_obj_set_style_text_font(footer, font(12), 0);
+    lv_obj_set_style_text_color(footer, lv_color_hex(menuPalette_.secondary), 0);
+}
+void ApplicationView::themesLoading(const char *title, unsigned done, unsigned total) {
+    menuFrame(title, true);
+    char text[64];
+    std::snprintf(text, sizeof text, "%s  %u/%u", tr(TextId::ThemesLoading), done, total);
+    auto *caption = label(menu_, text, 10, 40);
+    lv_obj_set_size(caption, 284, 18);
+    lv_obj_set_style_text_color(caption, lv_color_hex(menuPalette_.text), 0);
+    // The gauge: its frame, and the part read in the accent colour.
+    constexpr int Left = 10, Top = 66, Width = 284, Height = 16;
+    auto *gauge = lv_obj_create(menu_);
+    lv_obj_remove_style_all(gauge);
+    lv_obj_set_pos(gauge, Left, Top);
+    lv_obj_set_size(gauge, Width, Height);
+    lv_obj_set_style_border_width(gauge, 1, 0);
+    lv_obj_set_style_border_color(gauge, lv_color_hex(menuPalette_.frame), 0);
+    const int filled = total ? int((Width - 4) * uint64_t(std::min(done, total)) / total) : 0;
+    if (filled > 0) {
+        auto *bar = lv_obj_create(menu_);
+        lv_obj_remove_style_all(bar);
+        lv_obj_set_pos(bar, Left + 2, Top + 2);
+        lv_obj_set_size(bar, filled, Height - 4);
+        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(bar, lv_color_hex(menuPalette_.accent), 0);
+    }
+}
+void ApplicationView::cutoffKeypad(const char *title, const ui::CutoffKeypad &keys) {
+    using K = ui::CutoffKeypad;
+    menuFrame(title, true);
+    auto frame = [this](int x, int y, int w, int h, uint32_t color, int border) {
+        auto *box = lv_obj_create(menu_);
+        lv_obj_remove_style_all(box);
+        lv_obj_set_pos(box, x, y);
+        lv_obj_set_size(box, w, h);
+        lv_obj_set_style_border_width(box, border, 0);
+        lv_obj_set_style_border_color(box, lv_color_hex(color), 0);
+    };
+    // The field: the number with its cursor and unit, the range on its right.
+    constexpr int Left = 10, Width = 284, FieldTop = 28, FieldHeight = 32;
+    frame(Left, FieldTop, Width, FieldHeight, menuPalette_.frame, 1);
+    char shown[K::Capacity + 16], range[40], low[16], high[16];
+    std::snprintf(shown, sizeof shown, "%s_ %s", keys.text(), K::unitName(keys.unit()));
+    auto *field = label(menu_, shown, Left + 6, FieldTop + 1);
+    lv_obj_set_size(field, 170, 30);
+    lv_obj_set_style_text_font(field, font(24), 0);
+    lv_obj_set_style_text_color(field, lv_color_hex(keys.valid() ? menuPalette_.text : menuPalette_.secondary), 0);
+    plot::formatCutoff(K::MinimumHz, low, sizeof low);
+    plot::formatCutoff(K::MaximumHz, high, sizeof high);
+    std::snprintf(range, sizeof range, "%s .. %s", low, high);
+    auto *limits = label(menu_, range, Left + 176, FieldTop + 9);
+    lv_obj_set_size(limits, Width - 182, 16);
+    lv_obj_set_style_text_font(limits, font(12), 0);
+    lv_obj_set_style_text_align(limits, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_style_text_color(limits, lv_color_hex(menuPalette_.secondary), 0);
+    // The keys: three columns of digits, the units and Enter on the right.
+    constexpr int Top = 66, Pitch = 28, Height = 26, Gap = 2;
+    static constexpr int widths[K::Columns] = {62, 62, 62, 92};
+    for (unsigned row = 0; row < K::Rows; ++row)
+        for (unsigned column = 0, x = Left; column < K::Columns; x += unsigned(widths[column++] + Gap)) {
+            const auto key = K::key(row, column);
+            const bool selected = keys.row() == row && keys.column() == column;
+            const bool unit = key >= K::UnitHz && key <= K::UnitMHz;
+            const bool chosen = unit && K::Unit(key - K::UnitHz) == keys.unit();
+            const int y = Top + int(row) * Pitch;
+            frame(int(x), y, widths[column], Height, selected ? menuPalette_.accent : menuPalette_.frame, selected ? 2 : 1);
+            auto *name = label(menu_, "", int(x) + 2, y + 4);
+            lv_obj_set_size(name, widths[column] - 4, Height - 6);
+            lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
+            if (chosen || key == K::Enter) lv_obj_set_style_text_color(name, lv_color_hex(menuPalette_.accent), 0);
+            const ui::TextRef text = key == K::Enter ? ui::TextRef(TextId::KeypadEnter) : ui::TextRef(K::label(key));
+            ui::TextFit::apply(name, ui::TextFit::choose(ui::TextCandidates::of(text), ui::TextPolicy::faces(font(14), font(12), true),
+                                                         widths[column] - 4, Height - 6));
+        }
+}
+#endif
 void ApplicationView::frequencyEditor(const ui::FrequencyEditor &editor) {
     menuFrame(editor.samples() ? TextId::SampleRateTitle : TextId::FrequencyTitle, true);
     host_.parameters().select(1);

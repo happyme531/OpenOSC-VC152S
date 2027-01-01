@@ -75,8 +75,14 @@ const char *QcFileBrowser::selectedName() {
     std::snprintf(opened_, sizeof opened_, "QC%05lu.CSV", (unsigned long)numbers_[selected_]);
     return opened_;
 }
+bool QcFileBrowser::beginErase() {
+    error_ = nullptr;
+    if (!storage::openReaders) return true;
+    error_ = tr(TextId::MsgAFileIsOpenOverUsb);
+    return false;
+}
 bool QcFileBrowser::eraseSelected() {
-    if (storage::openReaders) return false;
+    if (!beginErase()) return false;
     char file[40];
     if (!count_ || !path(numbers_[selected_], file, sizeof file)) return false;
     const bool ok = f_unlink(file) == FR_OK;
@@ -86,7 +92,7 @@ bool QcFileBrowser::eraseSelected() {
     return ok;
 }
 unsigned QcFileBrowser::eraseAll() {
-    if (storage::openReaders) { error_ = tr(TextId::MsgAFileIsOpenOverUsb); return 0; }
+    if (!beginErase()) return 0;
     unsigned erased = 0;
     DIR directory;
     FRESULT result = f_opendir(&directory, storage::Layout::Logs);
@@ -225,6 +231,71 @@ void QcFileBrowser::parse(unsigned slot, char *text) {
     if ((!pass && strcasecmp(field[2], "FAIL")) || !number(field[3], value)) return;
     std::snprintf(names_[slot], sizeof names_[slot], "#%.10s %s", field[0], tr(pass ? TextId::QcPass : TextId::QcFail));
     ui::QcText::value(function, value, values_[slot], sizeof values_[slot], fahrenheit_);
+}
+bool QcFileBrowser::record(char *text, Record &out) {
+    char *field[8] = {};
+    unsigned n = 0;
+    for (char *p = text; n < 8;) {
+        field[n++] = p;
+        char *comma = std::strchr(p, ',');
+        if (!comma) break;
+        *comma = 0;
+        p = comma + 1;
+    }
+    if (n < 7 || !*field[0] || std::strspn(field[0], "0123456789") != std::strlen(field[0])) return false;
+    out = Record();
+    for (unsigned i = 0; i < MeterFunctionCount; ++i) if (!std::strcmp(MeterFunctions[i].key, field[1])) out.function = dmm::Function(i);
+    if (out.function == dmm::Function::Unknown || !number(field[4], out.low) || !number(field[5], out.high)) return false;
+    if (!strcasecmp(field[2], "SETUP")) {
+        out.setup = true;
+        out.tolerance = n >= 8 && !std::strncmp(field[7], "tolerance", 9);
+        return true;
+    }
+    out.pass = !strcasecmp(field[2], "PASS");
+    return (out.pass || !strcasecmp(field[2], "FAIL")) && number(field[3], out.value);
+}
+// The whole file read line by line (its own handle: the viewer's page stays where it is).
+bool QcFileBrowser::statistics(dmm::QcStatistics &statistics, dmm::Function &function, bool &tolerance) {
+    char file[40];
+    error_ = nullptr;
+    if (!count_ || !path(numbers_[selected_], file, sizeof file)) return false;
+    FIL handle;
+    if (f_open(&handle, file, FA_READ) != FR_OK) { error_ = tr(TextId::LogInvalidCsv); return false; }
+    ++storage::openReaders;
+    statistics.reset(0, 0);
+    function = dmm::Function::Unknown;
+    tolerance = false;
+    bool started = false, ok = true;
+    char line[RowBytes + 1];
+    size_t length = 0;
+    uint8_t buffer[256];
+    const auto take = [&]() {
+        line[length] = 0;
+        length = 0;
+        Record r;
+        if (!record(line, r)) return;
+        if (r.setup) { tolerance = r.tolerance; return; }
+        const double lower = std::min(r.low, r.high), upper = std::max(r.low, r.high);
+        if (!started || !statistics.limits(lower, upper) || r.function != function) statistics.reset(lower, upper);
+        started = true;
+        function = r.function;
+        statistics.add(r.value, r.pass);
+    };
+    for (;;) {
+        UINT got = 0;
+        if (f_read(&handle, buffer, sizeof buffer, &got) != FR_OK) { ok = false; break; }
+        if (!got) break;
+        for (UINT i = 0; i < got; ++i) {
+            const char c = char(buffer[i]);
+            if (c == '\n') take();
+            else if (c != '\r' && length < RowBytes) line[length++] = c;
+        }
+    }
+    if (length) take();
+    f_close(&handle);
+    --storage::openReaders;
+    if (!ok) error_ = tr(TextId::MsgFileReadFailed);
+    return ok;
 }
 bool QcFileBrowser::moveCheck(int delta) {
     if (!viewing_ || !rows_) return false;

@@ -35,11 +35,12 @@ if gd32 and image_kind == "application":
     # Materialize constants in instructions instead of loading literal pools
     # via the data cache during flash instruction fetches. Apply at LTO too.
     env.Append(CCFLAGS=["-mslow-flash-data"], LINKFLAGS=["-mslow-flash-data"])
-    # Resolve the memory routines before the application objects
-    # introduce other references. Keep nano.specs for printf and the rest.
+if image_kind == "application":
+    # The nano library copies and clears memory byte by byte. Resolve these routines before the
+    # application objects introduce other references. Keep nano.specs for printf and the rest.
     env.Append(LINKFLAGS=["-Wl,-u,memcpy,-u,memset,-l:libc.a"])
 
-    def check_gd32_libc(source, target, env):
+    def check_libc(source, target, env):
         # A link order change could silently mix incompatible newlib and
         # nano stdio state. Only pull in the standalone memory routines.
         try:
@@ -52,7 +53,7 @@ if gd32 and image_kind == "application":
             Path(str(target[0])).unlink(missing_ok=True)
             raise
 
-    env.AddPostAction("$BUILD_DIR/${PROGNAME}.elf", check_gd32_libc)
+    env.AddPostAction("$BUILD_DIR/${PROGNAME}.elf", check_libc)
 
 generated = Path(env.subst("$BUILD_DIR")) / "generated"
 try:
@@ -85,16 +86,18 @@ env.BuildSources(env.subst("$BUILD_DIR/vendor/fatfs"), str(root / "vendor/fatfs"
                  src_filter=["+<ff.c>", "+<ffunicode.c>"])
 
 if image_kind == "application":
+    lite = env.GetProjectOption("custom_openosc_lite", "no") == "yes"
+    if lite:
+        env.Append(CPPDEFINES=[("OPENOSC_LITE", 1), ("OPENOSC_PLUGINS", 0)])
     import cmsis_dsp  # noqa: E402
     import arabic_script  # noqa: E402
     import font_pack  # noqa: E402
     fonts = generated / "fonts"
-    catalog = root / "src/i18n"
+    catalog = generated / "i18n"
     try:
-        locales = i18n.build_locales(os.environ)  # None: the committed catalog of every language.
+        locales = i18n.build_locales(os.environ, lite=lite)
         if gd32:
             # The replacement MCU uses 400 MHz for USB/fallback and 600 MHz for the guarded profile.
-            locales = locales or i18n.load()
             for locale in locales:
                 for key in ("header_performance", "msg_clock_did_not_lock_200_mhz_fallback",
                             "msg_360_mhz_not_started_boot_guard_unavailable",
@@ -104,21 +107,18 @@ if image_kind == "application":
                     if entry:
                         entry.variants = {name: text.replace("200", "400").replace("360", "600")
                                           for name, text in entry.variants.items()}
-        if locales is not None or board.default_language != "en":
-            catalogue_locales = locales if locales is not None else i18n.load()
-            catalog = generated / "i18n"
-            default = board.default_language if any(loc.code == board.default_language for loc in catalogue_locales) else "en"
-            header, source, _ = i18n.render(catalogue_locales, default_language=default)
-            header_path = catalog / "openosc/i18n/text_id.hpp"
-            header_path.parent.mkdir(parents=True, exist_ok=True)
-            for path, content in ((header_path, header), (catalog / "catalog.cpp", source)):
-                if not path.exists() or path.read_text(encoding="utf-8") != content:
-                    path.write_text(content, encoding="utf-8")
-            env.Prepend(CPPPATH=[str(catalog)])
+        default = board.default_language if any(loc.code == board.default_language for loc in locales) else "en"
+        header, source, _ = i18n.render(locales, default_language=default)
+        header_path = catalog / "openosc/i18n/text_id.hpp"
+        header_path.parent.mkdir(parents=True, exist_ok=True)
+        for path, content in ((header_path, header), (catalog / "catalog.cpp", source)):
+            if not path.exists() or path.read_text(encoding="utf-8") != content:
+                path.write_text(content, encoding="utf-8")
+        env.Prepend(CPPPATH=[str(catalog)])
         font_pack.generate(fonts, locales=locales)
         # LVGL's bidi pass buffers every drawn line, LTR ones too: only a catalog with an Arabic-script
         # language (its own name in that script) builds it in.
-        if any(arabic_script.uses_script(locale.name) for locale in locales or i18n.load()):
+        if any(arabic_script.uses_script(locale.name) for locale in locales):
             env.Append(CPPDEFINES=[("LV_USE_BIDI", 1)])
     except (OSError, i18n.LocaleError, font_pack.PackError) as error:
         sys.exit(f"Localized firmware: {error}")
@@ -126,12 +126,19 @@ if image_kind == "application":
     env.Append(CPPPATH=[str(fonts), str(root / "vendor/lvgl")]) # lvgl.h for these files as for the project's.
     env.BuildSources(env.subst("$BUILD_DIR/generated_fonts"), str(fonts), src_filter=["+<*.c>"])
     env.Append(CPPPATH=[str(cmsis_dsp.INCLUDE)], CPPDEFINES=cmsis_dsp.DEFINES)
-    dsp_root = root / "vendor/cmsis_dsp/Source"
-    env.BuildSources(env.subst("$BUILD_DIR/vendor/cmsis_dsp"), str(dsp_root),
-                     src_filter=["-<*>"] + [f"+<{p.relative_to(dsp_root).as_posix()}>" for p in cmsis_dsp.SOURCES])
+    if not lite:
+        dsp_root = root / "vendor/cmsis_dsp/Source"
+        env.BuildSources(env.subst("$BUILD_DIR/vendor/cmsis_dsp"), str(dsp_root),
+                         src_filter=["-<*>"] + [f"+<{p.relative_to(dsp_root).as_posix()}>" for p in cmsis_dsp.SOURCES])
     zlib_root = root / "vendor/zlib/src"
     env.Append(CPPPATH=[str(zlib_root)], CPPDEFINES=["Z_SOLO", "NO_GZIP"])
     env.BuildSources(env.subst("$BUILD_DIR/vendor/zlib"), str(zlib_root))
+    if not lite:
+        import plugin_runtime  # noqa: E402
+        try:
+            plugin_runtime.add(env, env.subst("$PROJECT_WORKSPACE_DIR"))
+        except plugin_runtime.EngineError as error:
+            sys.exit(f"Plugins: {error}")
     env.BoardConfig().update("upload.maximum_size", board.max_payload)
     env.Append(LINKFLAGS=[f"-Wl,--defsym=__openosc_flash_end=0x{board.flash_end:08X}"])
     env.Append(LIBS=["m"])
@@ -145,7 +152,8 @@ if image_kind == "application":
         spec = importlib.util.spec_from_file_location("openosc_package", root / "scripts/package_image.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        output = image.with_name(module.image_name(board))
+        name = f"OpenOSC-Firmware-LITE-{board.name}.OSC" if lite else module.image_name(board)
+        output = image.with_name(name)
         marked = module.add_trailer(image.read_bytes(), board)
         image.write_bytes(marked)
         pack = (fonts / "font_pack.bin").read_bytes() # The pack this image was compiled against.

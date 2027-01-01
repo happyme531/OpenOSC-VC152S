@@ -21,12 +21,20 @@ struct Preferences {
     uint64_t timebaseNs = 1000000;
     uint32_t millivolts[2] = {500, 500}, meterFunction = 0;
     enum class ThemeMode : uint8_t { Custom, BuiltinDefaults, Builtin }; // One byte: the three after it make room for utcOffsetQuarters.
+#if defined(OPENOSC_LITE)
+    ThemeMode theme = ThemeMode::Builtin; // Never Custom: LITE reads no theme file, only its saved plot settings.
+#else
     ThemeMode theme = ThemeMode::Custom;
+#endif
     // Settings > Wireless Module > Time zone: the fixed offset from UTC in quarter hours (companion::TimeZone);
     // 0 (UTC, older files) leaves the module's time as it is. Applied to the time shown and to new file
     // timestamps. Saved as utc_offset_minutes.
     int8_t utcOffsetQuarters = 0;
+#if defined(OPENOSC_LITE)
+    static constexpr bool useBuiltinTheme() { return true; }
+#else
     bool useBuiltinTheme() const { return theme != ThemeMode::Custom; }
+#endif
     uint8_t showFps = 1; // 0 off, 1 FPS, 2 sample rate (scope).
     // Settings > Display > Tooltips (GitHub #108): the kinds hidden, a bit each (Tooltips); 0 (older
     // files) shows all. In showFps's word: the layout keeps its size.
@@ -42,7 +50,7 @@ struct Preferences {
     uint8_t holdTime = 2;                     // REL power-off hold: HoldTimes index.
     static constexpr uint32_t HoldTimes[] = {1000, 1500, 2000};
     uint32_t holdMs() const { return HoldTimes[holdTime < 3 ? holdTime : 2]; }
-    // Settings > Files & USB > USB controller: 1 enabled (USB data where the clock allows it, 200 MHz),
+    // Settings > Files & USB > USB controller: 1 enabled (USB data at every clock profile),
     // 0 disabled (the OTG controller stays off; Recovery's USB disk is not affected), 2 Auto (GitHub
     // #170: on while a computer is there, usb::AutoPolicy). Older files: enabled.
     static constexpr uint8_t UsbDisabled = 0, UsbEnabled = 1, UsbAuto = 2, UsbControllerCount = 3;
@@ -55,6 +63,7 @@ struct Preferences {
     // Status bar > Battery color (#502). Use the padding before generatorArbitraryRate.
     // Inherit keeps the current screen's text color. The low-battery warning always takes priority.
     uint8_t batteryColor = ColorValue::Inherit;
+    bool generatorKeepPowered = false; // ZT706S idle supply. Uses the last byte before generatorArbitraryRate.
     static constexpr bool batteryColorValid(uint8_t color) { return color < ColorCatalog::Swatches || color == ColorValue::Inherit; }
     uint32_t generatorArbitraryRate = 1024000;
     bool menuLeftStep = false; // Settings > Display > Left key in menus. Uses the padding before generatorMillihertz.
@@ -68,7 +77,8 @@ struct Preferences {
     uint16_t generatorMinimumCode = 1000, generatorMaximumCode = 3000;
     generator::Program generatorProgram;
     uint8_t generatorSquareDrive = 0; // generator::SquareDrive (ZT703S Dedicated square): 0 factory, 1 PWM.
-    bool generatorReference = true; // Automatic 1 kHz while the Scope is active and the user's output is off.
+    static constexpr bool DefaultReference = board::Current::Features.generator != board::GeneratorDriver::SerialModule || board::Current::SeparateProbeOutput;
+    bool generatorReference = DefaultReference; // Automatic 1 kHz while Scope is active and the user's output is off.
     // Settings > Display > Adjustment pop-ups (GitHub #395, #418): Off, DMM, Scope or Both. Scope: a value
     // pop-up on the Scope view while a setting changes; DMM: the function the DMM settles on after F1-F4.
     // Absent from older files: none; their On (the Scope's key alone) covers both screens (PreferencesJson).
@@ -91,8 +101,9 @@ struct Preferences {
     void setCompanionWifiMode(uint8_t mode) { companionState = (uint8_t)((companionState & ~6u) | ((mode & 3u) << 1)); }
     void setCompanionInstalled(bool fitted) { companionState = (uint8_t)((companionState & ~8u) | (fitted ? 8u : 0u)); }
     GeneratorArrangement generatorArrangement; // The main GEN screen's blocks (default: frequency, preview, buttons).
-    // Settings > Display > Swap CH1/CH2: 1 shows input CH1 as the on-screen CH2 and CH2 as CH1 in the
-    // Scope view (plot::ChannelView); 0 (older files) as wired. In the padding after the 3-byte arrangement.
+    // Settings > Keys & tips > Scope shortcuts > Swap CH1/CH2: 1 shows input CH1 as the on-screen CH2
+    // and CH2 as CH1 in the Scope view (plot::ChannelView); 0 (older files) as wired. In the padding
+    // after the 3-byte arrangement.
     uint8_t swapChannels = 0;
     // Older clients expect the SCPI profile in the model field of *IDN? (#551).
     bool legacyIdentity = true;
@@ -113,10 +124,22 @@ struct Preferences {
         scope::SamplePlan sampling;
         return brightness >= 10 && brightness <= 100 && mode < InstrumentModeCount && timebaseNs >= 10 &&
                timebaseNs <= 20000000000ULL && scope::VoltageRanges::contains(millivolts[0]) &&
+#if defined(OPENOSC_LITE)
+               scope::VoltageRanges::contains(millivolts[1]) && MeterPreferences::functionOffered(meterFunction) &&
+#else
                scope::VoltageRanges::contains(millivolts[1]) && meterFunction < MeterFunctionCount &&
+#endif
+#if defined(OPENOSC_LITE)
+               theme <= ThemeMode::Builtin && showFps <= 2 && Tooltips::valid(tooltipsHidden) && batteryDisplay < 3 && batteryColorValid(batteryColor) && power::BatteryGauge::trimValid(batteryGainPermille, batteryOffsetMv) && panReverse < 2 && clockIndicator <= 1 && swapChannels <= 1 && companion::TimeZone::known(utcOffsetQuarters) && unsigned(menuContrast) < MenuContrastCount && language < i18n::LanguageCount && holdTime < 3 && usbController < UsbControllerCount &&
+#else
                theme <= ThemeMode::Builtin && showFps <= 2 && Tooltips::valid(tooltipsHidden) && batteryDisplay < 3 && batteryColorValid(batteryColor) && power::BatteryGauge::trimValid(batteryGainPermille, batteryOffsetMv) && panReverse < 2 && clockIndicator <= 1 && swapChannels <= 1 && companion::TimeZone::known(utcOffsetQuarters) && unsigned(menuContrast) < MenuContrastCount && language < i18n::LanguageCount && holdTime < 3 && usbController < UsbControllerCount && bode.valid() &&
+#endif
                validProgram() && generator::DacScale::valid(generatorFullScaleMillivolts) &&
+#if defined(OPENOSC_LITE)
+               generatorShape < generator::ShapeCount &&
+#else
                generatorShape < generator::ShapeCount && generator::ArbitraryLimits::rate(generatorArbitraryRate) &&
+#endif
                generatorMillihertz >= generator::Capabilities::MinimumMillihertz &&
                generatorMillihertz <= generator::Capabilities::maximumMillihertz(generator::Shape(generatorShape),generator::Level(generatorLevel)) &&
                generatorDutyPermille >= generator::Capabilities::MinimumDutyPermille &&

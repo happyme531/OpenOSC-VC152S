@@ -1,8 +1,10 @@
 # Scope trigger types
 
 On the Scope screen, select **Trigger** with F3 and open its menu with MENU. Choose **Type**, then set
-the source, polarity or slope, levels and time condition. The same menu sets Auto, Normal or Single
-and pretrigger position. After selecting the Trigger card, a short press of F3 cycles the capture mode.
+the source, polarity or slope, levels and time condition. The same menu sets Auto, Normal or Single,
+the holdoff and the pretrigger position. After selecting the Trigger card, a short press of F3 cycles the capture mode.
+After a finished Single, choosing Auto or Normal in the menu starts capturing at once. F3 keeps the
+captured record on screen and prepares the mode for the next RUN.
 
 | Type | Event | Trigger point |
 | --- | --- | --- |
@@ -49,12 +51,40 @@ comparator-based capture. Auto waits at least 120 ms for a video event before sh
 record. Lines in the vertical interval before the broad pulses count from the previous field
 (for NTSC lines 1 to 3, the previous frame).
 
+## Holdoff
+
+Signals that repeat in bursts can trigger the scope again inside the same burst, and the trace then
+jumps between its pulses. **Holdoff** sets the shortest time from an accepted trigger to the next one.
+Choose a value longer than the burst and shorter than the time from one burst to the next: every record
+then starts at the first pulse. The first records after RUN can still start inside a burst. The
+following ones move to its first pulse.
+
+- Holdoff is Off by default. Its range is 100 µs to 10 s, and it is saved with the other scope settings.
+- It counts in real time from the trigger point, for every trigger type, whatever the time/div and the
+  sample rate. Between two records the scope also needs the record's own time and a few milliseconds
+  to start again, so a holdoff shorter than that changes nothing.
+- The scope keeps sampling during the holdoff, and the next record has its whole pretrigger part.
+- While the signal keeps triggering, the screen updates at most once per holdoff. Auto starts waiting
+  for an edge when the holdoff ends. Its untriggered records start no holdoff.
+- RUN, SINGLE or a changed scope setting starts a new acquisition, which takes its first trigger at
+  once. Force trigger works during the holdoff.
+- Roll has no trigger and ignores the holdoff. **AUTO** switches it off.
+
 ## Capture behavior
 
 Normal and Single re-arm after a rejected candidate. Single holds the first qualified record or an
-explicitly forced capture. Auto can still display an untriggered record after its wait budget, which
-follows the record duration with a 20 ms minimum and a 1 s maximum. At slow timebases, the qualified
-types use finite records. Roll is available with Edge.
+explicitly forced capture. At slow timebases, the qualified types use finite records. Roll is available with Edge.
+
+On a slow edge, noise can make the signal cross the trigger level several times. In Auto and Normal,
+Edge checks the samples on both sides of a weak crossing and can re-arm if the signal is moving in the
+opposite direction. A clear crossing triggers immediately. On a retry, Auto can use spare
+buffer space to look for the next edge. This keeps the selected record length and pretrigger position.
+
+Auto can display an untriggered record when its wait expires. After a rejected comparator event, the
+retry budget runs from the start of the first capture. It covers two record durations for Edge and
+one for other trigger types, with a minimum of 20 ms (120 ms for Video) and a maximum of 1 s.
+If the comparator never fires, the gate still times out after one record duration, bounded
+between 20 ms and 1 s.
 
 OpenOSC qualifies these events in the ADC samples around a comparator crossing or in a timed video window. The complete pulse or
 transition usually needs to fit in the buffered record along with the samples needed for noise rejection. A longer
@@ -87,6 +117,8 @@ lower limit longer than every idle gap within a transaction, including the gap a
 and shorter than the pause between transactions. The pretrigger history must be long enough to prove
 that limit. Use more record memory if the scope cannot observe enough history at the chosen sample rate.
 Normal **Edge** arms again after each capture and can also trigger on an edge inside the transaction.
+When the transactions have a known longest duration, a [Holdoff](#holdoff) above it does the same with
+the **Edge** type.
 
 ## SCPI
 
@@ -103,6 +135,7 @@ Each setting below also accepts a query. Voltage and time settings take SI value
 | `TRIG:EDGE:LEV` | Single-level threshold for Edge and Pulse width |
 | `TRIG:LEV:LOW`, `TRIG:LEV:HIGH` | Band endpoints for Runt and Rise/fall time |
 | `TRIG:EDGE:NREJ` | Noise reject `ON`, `OFF` |
+| `TRIG:HOLD` | Holdoff: `0` (off) or 100 µs to 10 s, for example `25ms` |
 | `TRIG:VID:STAN` | `PAL` (also `SECAM`), `NTSC` |
 | `TRIG:VID:SYNC` | `FIEL` (any field), `ODD` (field 1), `EVEN` (field 2), `ALIN` (any line), `LINE` |
 | `TRIG:VID:LINE` | The line for `LINE`: 1 to 625 (PAL), 1 to 525 (NTSC) |

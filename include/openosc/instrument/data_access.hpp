@@ -17,7 +17,11 @@
 #include "openosc/acquisition/arena.hpp"
 #include "openosc/acquisition/pulse_counters.hpp"
 #include "openosc/board/drivers.hpp"
+#if defined(OPENOSC_LITE)
+#include "openosc/measurement/dmm/session.hpp"
+#else
 #include "openosc/data/recorders.hpp"
+#endif
 #include "openosc/instrument/mode.hpp"
 #include "openosc/instrument/clock_suspend.hpp"
 #include "openosc/measurement/dmm/packet.hpp"
@@ -27,6 +31,9 @@
 #include "openosc/measurement/dmm/meter_commands.hpp"
 #include "openosc/measurement/dmm/exit_voltage.hpp"
 #include "openosc/measurement/dmm/ranges.hpp"
+#if !defined(OPENOSC_LITE)
+#include "openosc/measurement/dmm/sensor_switch.hpp"
+#endif
 #include "openosc/calibration/zero_operation.hpp"
 #include "openosc/calibration/zero_file.hpp"
 #include "openosc/calibration/zero_selection.hpp"
@@ -106,6 +113,9 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     // The protocol decoder's job keeps its own lease of the record on show (RUN Complete, HOLD): it is
     // revoked with the readout's, before anything that needs that memory or a new capture.
     void attachBackground(scope::BackgroundReader *reader) { background_ = reader; }
+#if OPENOSC_PLUGINS
+    void attachStream(scope::BackgroundReader *reader) { stream_ = reader; }
+#endif
     uint32_t scopeReaders() const { return store_.readers(); }
     // For one-shot actions: the newest record may still be copying when a key arrives.
     bool acquireScopeWait(scope::FrameLease &lease, uint32_t timeoutMs = 120);
@@ -132,6 +142,7 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     // enumerates, a fast capture stops and fast ones do not start; true once that holds. Apart from
     // the overlay pause (pauseCapture): frame demand never ends it.
     bool quietCapture(bool quiet);
+    void softCapture(bool on) { capture_.softStart(on); } // Fast captures start gradually (usb::ClockPolicy).
 #ifdef OPENOSC_GD32H737
     // PNG encoding and NOR writes can stall the AXI bus with live ADC DMA and USB.
     bool pauseForScreenshot(bool pause);
@@ -152,9 +163,18 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     // controller does is read from its packets. SCPI and the restore select a function instead.
     bool sendDmmGroup(dmm::CommandGroup group);
     bool selectDmmFunction(dmm::Function function);
+#if !defined(OPENOSC_LITE)
+    // The temperature's settings. A thermocouple and an RTD (GitHub #641) read different DMM functions: while a
+    // temperature is shown the DMM follows a change of sensor, once a command under way has ended.
+    void configureMeterTemperature(const dmm::TemperatureSettings &settings);
+#endif
     // AUTO/RANGE (pressDmmRange, setDmmAuto, setDmmRange, stepDmmRange) only where the function shown
     // has ranges (dmm::Ranges::selectable): elsewhere refused at once, nothing sent, nothing busy.
+#if defined(OPENOSC_LITE)
+    bool dmmRanged() const { return dmm::Ranges::selectable(dmm::Functions::identify(meter_.latest())); }
+#else
     bool dmmRanged() const { return !meter_.thermocouple() && dmm::Ranges::selectable(dmm::Functions::identify(meter_.latest())); }
+#endif
     // The physical AUTO/RANGE key as the factory's KEY5 (dmm::RangeStroke, one held state): its
     // qualified press sends 20 20 and opens the stroke (a NextRange command, refused while busy);
     // releaseDmmRange(true), let go within the factory's 500 ms window, ends it with 21 21; (false), let go
@@ -172,25 +192,36 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     bool setDmmAuto(bool automatic);
     // The manual HOLD (and the DMM's own, released by its key); off also ends a mode's cycle.
     bool holdMeter(bool held);
+#if !defined(OPENOSC_LITE)
     // Delayed/Stable/Auto (dmm::HoldDetector): the cycle armed now (false outside the DMM, in Manual,
     // under the manual HOLD), cancelled; settings applied (cancels a cycle, never arms one). Leaving
     // the DMM cancels it.
     bool armMeterHold();
     void cancelMeterHold() { meter_.cancelHold(); }
     void configureMeterHold(const dmm::HoldSettings &settings) { meter_.configureHold(settings); }
+#endif
     bool relativeMeter(bool enabled);
     bool setDmmRange(unsigned index);
     bool stepDmmRange(int direction);
+#if !defined(OPENOSC_LITE)
     bool serialMeter(bool enabled);
     const board::DmmSerialOutput &meterSerial() const { return serial_; }
+#endif
     bool dmmBusy() const { return dmm_.busy(); }
+#if defined(OPENOSC_LITE)
     bool dmmFunctionPending() const { return dmm_.functionPending(meter_.latest()); }
+#else
+    bool dmmFunctionPending() const { return sensorSwitch_.pending() || dmm_.functionPending(meter_.latest()); }
+#endif
     // DMM chip restarts that brought it back (dmm::LinkWatchdog); its function is then lost.
     uint32_t dmmRestarts() const { return watchdog_.restarts(); }
     uint32_t dmmReselects() const { return watchdog_.reselects(); } // Powered again in its default function, silently.
     DataStatus dmmCommandStatus() const { return dmm_.status(); }
     i18n::TextId dmmCommandName() const { return dmm_.operation(); }
     DataStatus dmmSelectionStatus() const { return dmm_.selectionStatus(); }
+#if defined(OPENOSC_LITE)
+    static constexpr bool scopeRecording() { return false; }
+#else
     bool recordScope(ScopeRecorder::Format format);
     ScopeRecorder &scopeRecorder() { return recorder_; }
     bool scopeRecording() const { return recordPending_ || recorder_.busy(); }
@@ -204,6 +235,7 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     void stopMeterSession() { session_.stop(timeUs_, dmm::LogEnd::Manual); }
     const DmmSessionRecorder &meterSession() const { return session_; }
     DmmSessionRecorder &meterSession() { return session_; }
+#endif
     uint32_t scopeCaptures() const { return capture_.completed(); }
     // The Wireless Module's turn on the bus (Link::poll): true when no fast capture runs now.
     bool companionWindow(bool stopping, bool starved);
@@ -326,7 +358,14 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     calibration::ZeroSelection::Result factoryZero();
     dmm::Session &meter() { return meter_; }
     board::GeneratorOutput &generator() { return generator_; }
-    void referenceOutput(bool enabled) { referenceOutputEnabled_ = enabled; }
+    void generatorPolicy(bool reference, bool keepPowered) {
+        referenceOutputEnabled_ = reference;
+#if OPENOSC_BOARD == 706
+        keepGeneratorPowered_ = keepPowered;
+#else
+        (void)keepPowered;
+#endif
+    }
     // The ZT703S DAC stream shares the bus (Q-14, bus_load.cpp): while it runs (or announces its
     // start) the capture's maximum sample rate is halved (captureRateLimit). PWM and the ZT706S
     // module never load it. The one rule for the plans and for what the UI says about them.
@@ -358,8 +397,12 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     // The ZT706S module's OFF frame goes out first (bounded: ModuleLink::ExchangeMs). Ready also
     // when it was not acknowledged: power off, restart and Recovery do not hang on the module;
     // generatorOffConfirmed() says which, and the next boot sends OFF again.
+#if defined(OPENOSC_LITE)
+    bool shutdownReady() const { return stopping_ && !dmmClosing_ && !generator_.busy(); }
+#else
     bool shutdownReady() const { return stopping_ && !dmmClosing_ && !recorder_.busy() && !logger_.active() && !session_.active() &&
                                          !generator_.busy(); }
+#endif
     bool generatorOffConfirmed() const { return generator_.offConfirmed(); }
     DataStatus status() const { return status_; }
     uint64_t nowUs() const { return timeUs_; }
@@ -383,8 +426,6 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     void serviceZero(uint32_t now);
     bool configureScopeCore(const ScopeRequest &request,bool force=false,bool preserveRecord=false);
     void describeChannels(scope::FrameMetadata &metadata);
-    // The DMM control word follows what the generator's output needs (generator::controlBits).
-    void followMeterGenerator();
     // The capture's share of the bus with the ZT703S DAC stream (bus_load.cpp, Q-14).
     bool dacStreamStarting() override;
     void followBusLoad();
@@ -411,10 +452,11 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     bool internalCapture() const;
     bool zeroTrial() const; // A zero calibration's trial phase: its captures alone are untriggered.
     bool reserveCapture(bool rolling, scope::CaptureBuffer &buffer);
-    // Issue #89: a change of the trigger alone from Auto or Normal into Normal or Single keeps the
-    // record on show for the view (acquireShownScope) when the capture has a second slot: it is from
-    // before the arm, so acquireScope, the trigger inspection and hosts refuse it. A one-slot geometry
-    // (Compact, Split, 512K) has no room for it: the store drops it as before.
+    // Issues #89, #725: a change into a Normal or Single capture keeps the record on show for the
+    // view (acquireShownScope), which projects it again while the capture waits. The record lies in one
+    // slot and the next capture takes the other. It is from before the arm, so acquireScope, the trigger
+    // inspection and hosts refuse it. A one-slot geometry (Compact, Split, 512K) has no room for it: the
+    // store drops it, and the view moves the columns it has drawn (plot::Model::previewWindow).
     bool retainsShown(const ScopeRequest &next) const;
     // A record from before the arm of a Normal or Single capture (Auto takes any).
     bool beforeArm(uint32_t sequence) const {
@@ -424,10 +466,12 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     bool samplePlan(scope::SamplePlan &plan, const scope::CaptureBuffer &buffer, bool rolling) const;
     bool planCapture(scope::SamplePlan &plan, scope::CaptureBuffer &buffer, bool &rolling) const;
     // A timed video search uses the whole arena, while the requested budget still controls the record.
-    uint32_t recordBufferBudget() const {
-        return request_.trigger.videoSearchMs() ? scope::RecordBudget::Maximum : request_.recordPoints;
+    static uint32_t recordBufferBudget(const ScopeRequest &request) {
+        return request.trigger.videoSearchMs() ? scope::RecordBudget::Maximum : request.recordPoints;
     }
-    scope::AcquisitionArena::Geometry recordGeometry() const;
+    uint32_t recordBufferBudget() const { return recordBufferBudget(request_); }
+    scope::AcquisitionArena::Geometry recordGeometry(const ScopeRequest &request) const;
+    scope::AcquisitionArena::Geometry recordGeometry() const { return recordGeometry(request_); }
     // ZT706S interleave (InterleavePolicy): whether a request gets it, the front end it then sets and
     // the frequency tracking for the range correction and gain (the HIGH ADC's correction:
     // interleaveOffset, public above).
@@ -452,7 +496,11 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     void reportMeterStatus(DataStatus status) { if (!parallel_) status_ = status; }
     // The calibration reference follows the user's setting and the Scope's current operating state.
     bool referenceAllowed() const;
-    bool referenceOutputEnabled_ = true;
+    bool referenceOutputEnabled_ = OPENOSC_BOARD == 703 || board::Current::SeparateProbeOutput;
+#if OPENOSC_BOARD == 706
+    bool keepGeneratorPowered_ = false;
+    void serviceModule();
+#endif
     void serviceScopeCapture(uint32_t now);
     static constexpr uint32_t ConfigQuietMs = 20;
     static constexpr double FullRateSamples = 100e6;
@@ -529,7 +577,12 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     // The newest capture sequence that cannot step it: the last counted, or the last started at an
     // arm (its record is from before; restartTriggerEvents).
     uint32_t triggerFloor_ = 0;
-    void restartTriggerEvents() { triggerFloor_ = sequence_; }
+    void restartTriggerEvents() { triggerFloor_ = sequence_; capture_.restartHoldoff(); } // Its first trigger is not held off.
+    // The trigger's holdoff outlasts the next capture's own needs: the only record memory keeps the
+    // shown record until then, so HOLD has it. A force waits for nothing.
+    bool holdoffKeepsShown();
+    double recordMs() const; // Of the record the last capture was planned for.
+    static constexpr uint32_t HoldoffLeadMs = 100; // The start, the settling and a busy main loop.
     uint32_t acceptedAt_ = 0;       // When it was accepted (FrameHosts::HoldMs).
     FrameHosts frameHosts_;
     bool hostOwed(uint32_t now) const; // The record on show is accepted and still owed to a USB host.
@@ -538,14 +591,18 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     dmm::UartDma uart_;
     bool parallel_ = false;
     board::GeneratorOutput generator_;
+#if defined(OPENOSC_LITE)
+    bool clockSuspended_ = false, generatorRetime_ = false;
+#else
     board::DmmSerialOutput serial_;
     bool clockSuspended_ = false, generatorRetime_ = false, serialRetime_ = false;
-    uint16_t meterGeneratorBits_ = 0; // generator::controlBits in the DMM word now.
+#endif
     // busLoad_: the bus load the plans follow; busAnnounced_: a DAC stream starts right now.
     bool busLoad_ = false, busAnnounced_ = false;
     dmm::PacketFramer framer_;
     dmm::Session meter_;
     dmm::MeterCommands dmm_; // Every DMM command on uart_ (selector, keys, range, the AUTO/RANGE stroke).
+#if !defined(OPENOSC_LITE)
     ScopeRecorder recorder_;
     DmmCsvLogger logger_;
 #ifdef OPENOSC_APPLICATION
@@ -553,8 +610,11 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
 #else
     DmmSessionRecorder session_;
 #endif
-    dmm::Function meterFunction() const; // The function a reading is of (thermocouple: Temperature).
-    dmm::ThermocoupleType thermocoupleType() const; // The curve of a thermocouple reading; Count otherwise.
+    dmm::Function meterFunction() const; // The logs' function of a reading (thermocouple: Temperature, current clamp: DC or AC current).
+    dmm::ThermocoupleType thermocoupleType() const; // The curve of a thermocouple reading; Count otherwise (an RTD too).
+    dmm::TemperatureSensor temperatureSensor() const; // The sensor of a temperature reading; Thermocouple otherwise.
+    void serviceTemperatureSensor();
+#endif
     scope::FrameLease heldFrame_;
     scope::HeldTrigger heldTrigger_;
     scope::InterleaveTracker interleave_; // ZT706S: CH1's frequency, range correction and gain (InterleaveTracker).
@@ -589,23 +649,41 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     scope::FrameLease readout_;
     uint32_t readoutRevision_ = 0;
     scope::BackgroundReader *background_ = nullptr; // The decoder's job (ITCM); its lease is its own.
-    void revokeBackground() { releaseReadout(); if (background_) background_->revoke(); }
+#if OPENOSC_PLUGINS
+    scope::BackgroundReader *stream_ = nullptr;
+#endif
+    void revokeBackground() {
+        releaseReadout();
+        if (background_) background_->revoke();
+#if OPENOSC_PLUGINS
+        if (stream_) stream_->revoke();
+#endif
+    }
     MeasurementMode measurement_ = MeasurementMode::Oscilloscope;
     DataStatus status_ = DataStatus::NoData;
     uint32_t holdReleases_ = 0;
     // A capture fault (HardwareError, Timeout, Overflow) is owed a restart until a start succeeds: HOLD
     // waits for that restart (holdScopeCore) also in the pass its retry came due but could not start.
     bool captureRestartOwed_ = false;
+#if defined(OPENOSC_LITE)
+    bool initialized_ = false, active_ = false, stopping_ = false, scopeHeld_ = false, singleDone_ = false, captureFailed_ = false;
+#else
     bool initialized_ = false, active_ = false, stopping_ = false, scopeHeld_ = false, singleDone_ = false, captureFailed_ = false,
          recordPending_ = false;
+    dmm::SensorSwitch sensorSwitch_;
     ScopeRecorder::Format recordFormat_ = ScopeRecorder::Format::Raw;
+#endif
     uint32_t sequence_ = 0, previousTick_ = 0, receiveErrors_ = 0, receiveOverflows_ = 0;
     uint64_t timeUs_ = 0;
     uint32_t armSequence_ = 0, captureRetryAt_ = 0;
     static constexpr uint32_t CaptureRetryMs = 50;
     bool triggerWaiting_ = false, acceptedTriggered_ = false; // acceptedTriggered_: TRIG:STAT? TD.
+#if defined(OPENOSC_LITE)
+    uint64_t dmmActivatedAtUs_ = 0;
+#else
     uint64_t dmmActivatedAtUs_ = 0, recordDeadlineUs_ = 0;
     DataStatus recordStatus_ = DataStatus::NoData;
+#endif
     // followTriggerWait: since when (armedAt_) the capture armedSequence_ has been seen Armed.
     static constexpr uint32_t TriggerWaitMs = 250;
     uint32_t armedSequence_ = 0, armedAt_ = 0;

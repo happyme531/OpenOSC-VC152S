@@ -10,7 +10,7 @@ The STM32 ZT703S and the ZT706S can play a repeating waveform loaded from a CSV 
 | Output | DAC, one code per update | External generator module, one byte per sample |
 | Points | 2 to 1024 | 20 to 255 |
 | Codes | 0 to 4095, used directly | 0 to 4095, each sent as the nearest byte 0 to 255 |
-| Sample rate | 1 S/s to 6.25 MS/s at 200 MHz, 10 MS/s at 280 or 360 MHz | 1 S/s to 200 MS/s, nominal |
+| Sample rate | 1 S/s to 6.25 MS/s at 200 or 250 MHz, 10 MS/s at 280 or 360 MHz | 1 S/s to 200 MS/s, nominal |
 | Applied rate | The DAC timer's nearest rate | 200 MHz ÷ divisor, nominal |
 
 The sample rate sets how quickly the output advances through the table. Divide the applied rate by the number of points to get the waveform's repetition frequency. The generator screen shows the applied rate and the repetition frequency.
@@ -42,6 +42,17 @@ code
 ```
 
 On the ZT703S, this four-point table repeats at 10 Hz at 40 S/s. The ZT706S needs at least 20 codes per file.
+
+## Delete CSV files
+
+Open **Generator → Wave (F1) → AWG file** in the Full firmware.
+
+- **F2** deletes the highlighted CSV. It is inactive on folders and `../`.
+- **F3** deletes all listed CSV files in the current folder, including those on other pages. Subfolders, their contents and unlisted files stay untouched.
+
+Check the filename or the folder and file count in the confirmation. **Cancel** is selected first. Move down and press **MENU** to confirm. **F4** or **MODE** cancels the question. During **Delete all**, **F4** stops the operation. Files already deleted stay deleted.
+
+Deleting the source CSV leaves the waveform in memory and playback continues. OpenOSC clears the saved path for that file, so the waveform will no longer load at power-on.
 
 ## Load a waveform over SCPI/VISA
 
@@ -88,7 +99,7 @@ The ZT706S sends the waveform to its generator module as the 512-byte frame the 
 - **Levels.** The module receives `round(code × 255 / 4095)`. Codes 0, 2048 and 4095 become bytes 0, 128 and 255. `SOUR:ARB:DATA?` returns the original codes, which the preview also uses. **Amplitude** applies to the built-in waveforms. The output voltage for each byte has not been measured.
 - **Rate.** The instrument picks the divisor whose rate, 200 MHz ÷ divisor, is nearest the requested rate. When two divisors are equally near, it takes the higher rate. Divisor 1 gives the highest nominal rate, 200 MS/s. The stock firmware uses this divisor for its 20-point sine at 10 MHz. A request for 150 MS/s selects 200 MS/s, and a request for 120 MS/s selects 100 MS/s. The screen shows the resulting rate. ZT706S rates and frequencies are nominal.
 - **Confirmation.** A new table or rate while the output is on sends a new frame. The screen shows **SENDING** until the module returns the frame's checksum byte. SCPI commands that send a frame, including `SOUR:ARB:DATA`, `SOUR:ARB:SRAT`, `SOUR:FREQ` in AWG mode and `OUTP ON`, complete with that answer. `*OPC?` waits for it. If the module does not answer, the command reports `-240` and the instrument retries as it does for the built-in waveforms.
-- **Off.** **Output OFF** sends the module's zero waveform, as for every other waveform. The loaded table stays in RAM.
+- **Off.** By default, **Output OFF** sends a zero waveform and cuts power to the module. The loaded table stays in RAM. See [ZT706S generator power](GENERATOR_SWEEP_BURST.md#zt706s-generator-power) for the cold-start signal, the optional reference and how to keep the module powered.
 
 ## Limits and errors
 
@@ -96,7 +107,7 @@ The ZT706S sends the waveform to its generator module as the 512-byte frame the 
 | --- | --- |
 | Points | ZT703S: 2 to 1024, in one 2 KiB DAC buffer in SRAM4. ZT706S: 20 to 255, in SRAM4. The table plays at its exact length. |
 | Codes | Whole numbers from 0 to 4095. |
-| Sample rate | Whole S/s from 1 S/s. ZT703S: up to 6.25 MS/s at 200 MHz and 10 MS/s at 280 or 360 MHz. ZT706S: up to 200 MS/s, nominal. |
+| Sample rate | Whole S/s from 1 S/s. ZT703S: up to 6.25 MS/s at 200 or 250 MHz and 10 MS/s at 280 or 360 MHz. ZT706S: up to 200 MS/s, nominal. |
 | Frequency | Applied sample rate ÷ points. For example, 1024 points at 1.024 MS/s repeat at 1 kHz on the ZT703S, and 20 points at 200 MS/s repeat at 10 MHz on the ZT706S. |
 | CSV file | A `.csv` under `/openosc/AWG`, up to 64 KiB, lines up to 64 characters. The relative path including folder names and separators can be up to 71 bytes. |
 

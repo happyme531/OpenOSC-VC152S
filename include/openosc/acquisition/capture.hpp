@@ -4,6 +4,7 @@
 #include "openosc/acquisition/arena.hpp"
 #include "openosc/acquisition/adc_clock.hpp"
 #include "openosc/acquisition/trigger_gate.hpp"
+#include "openosc/acquisition/trigger_holdoff.hpp"
 #include "openosc/acquisition/circular_progress.hpp"
 #include "openosc/acquisition/dma_cycle_guard.hpp"
 #include "openosc/acquisition/history_copy.hpp"
@@ -39,16 +40,26 @@ public:
     // False means nothing was written to `buffer`: every refusal precedes the first DMA transfer.
     bool start(FrameMetadata metadata, const FrontendSettings &settings,const CaptureBuffer &buffer,bool rolling=false,
                int16_t triggerLevel=0,const TriggerSettings *trigger=nullptr);
+    // Fast triggered captures start gradually from now on (SoftStart), or at once again.
+    void softStart(bool on) { soft_ = on; }
     uint64_t rollingAvailable() const;
     CaptureProgress progress() const;
     bool acquire(FrameLease &lease) { return mailbox_.acquire(lease); }
     bool stop(bool stopClock=true);
+    // A running gated capture gives way before its trigger (armed, or held off); false otherwise.
     bool pauseTriggerWait();
     // TFOR on the running triggered capture (TriggerGate::force): true when its record is on the way,
     // forced (FrameMetadata::forced) or already triggered; false with no gated capture to force.
     bool force();
     // A running gated record whose trigger gate is Armed (TriggerGate::armed): waiting for its edge.
-    bool awaitingTrigger() const { return gated_ && !frozen_ && mailbox_.state()==FrameMailbox::State::Capturing && gate_.armed(); }
+    bool awaitingTrigger() const { return gateRunning() && gate_.armed(); }
+    // The same record before that, its pre-trigger part filled: the trigger's holdoff is still running.
+    bool holdingOff() const { return gateRunning() && gate_.holding(); }
+    // Holdoff (TriggerSettings::holdoffUs) runs from the last record published on a trigger, over
+    // stops and restarts of the same acquisition. A new one (RUN, other settings) starts without it.
+    void restartHoldoff() { holdoff_.restart(); }
+    // Milliseconds of `holdoffUs` left now, rounded up.
+    uint32_t holdoffMs(uint32_t holdoffUs) { return uint32_t((holdoff_.remaining(holdoffUs,now())+999999)/1000000); }
     void service(uint32_t nowMs);
     FrameMailbox::State state() const { return mailbox_.state(); }
     DataStatus status() const { return status_; }
@@ -59,8 +70,9 @@ public:
     uint32_t misses() const { return misses_; }
     // Auto rearms after a rejected candidate (a qualified trigger's unqualified one, or an edge's
     // comparator event with no edge near it, GitHub #252) until no record came for its timeout
-    // (TriggerGate: the record's time, 20 ms to 1 s), counted from the first capture of the wait.
-    static uint32_t autoWaitMs(uint32_t samples, Rational rate);
+    // counted from the first capture of the wait. Edge retries need time for the full
+    // pre/post-trigger capture. The gate's own timeout stays at one record.
+    static uint32_t autoWaitMs(uint32_t samples, Rational rate, bool edge = true);
     // The last published frame had no trigger edge anywhere in the ring it was cut from, for the
     // settings returned: a search of that frame with them finds nothing (TriggerCache::remember).
     bool edgeless(const FrameMetadata &frame, TriggerSettings &settings) const {
@@ -87,6 +99,8 @@ private:
     void abandon(DataStatus status);
     void laneCounts(uint64_t (&counts)[4],uint32_t *remaining=nullptr) const; // Caller masks interrupts; DMA may still be running.
     uint64_t triggerCursor() const;
+    bool gateRunning() const { return gated_ && !frozen_ && mailbox_.state()==FrameMailbox::State::Capturing; }
+    static TriggerHoldoff::Stamp now();
     void triggerArmed() override;
     void triggerEvent(bool external) override;
     void freezeRecord() override;
@@ -111,6 +125,7 @@ private:
     volatile uint64_t cycles_[4]{};
     DmaCycleGuard cycleGuard_;
     bool rolling_=false,gated_=false;
+    bool soft_=false; // softStart().
     volatile bool frozen_=false;
     bool forced_=false; // This capture's gate event was forced (force()).
     bool comparatorEvent_=false;
@@ -121,7 +136,7 @@ private:
     static constexpr uint32_t StopRetryMs=50;
     uint32_t stopRetryAt_=0;
     uint32_t requestedSamples_=0;
-    uint32_t slack_=0; // Points the gate keeps on each side of the event (TriggerRecord::slack).
+    uint32_t slack_=0; // Extra points after the event (TriggerRecord::slack).
     uint64_t armCursor_=0, eventCursor_=0;
     uint32_t misses_=0, autoSince_=0;
     bool autoWaiting_=false; // An Auto wait runs since autoSince_ (start, until a record, stop() or other settings).
@@ -129,6 +144,8 @@ private:
     uint32_t edgelessSequence_=0;
     uint64_t edgelessTimestamp_=0;
     TriggerSettings trigger_;
+    TriggerHoldoff holdoff_;
+    TriggerHoldoff::Stamp eventStamp_; // When eventCursor_ was taken.
     CaptureBuffer buffer_;
 #ifdef OPENOSC_GD32H737
     gd32::CaptureStaging staging_;
