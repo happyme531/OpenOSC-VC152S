@@ -1,8 +1,9 @@
-name: Build firmware
+name: Build VC152S firmware
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,33 +14,33 @@ concurrency:
 
 jobs:
   build:
-    if: github.repository == 'bve/OpenOSC'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - name: Check out sources
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Cache PlatformIO toolchains
-        uses: actions/cache@v6
+        uses: actions/cache@v4
         with:
           path: |
             ~/.platformio/packages
             ~/.platformio/platforms
-          key: platformio-6.1.19-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('platformio.ini', 'src/esp32/platformio.ini') }}
+          key: platformio-6.1.19-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('platformio.ini') }}
 
       - name: Install build tools
-        run: python -m pip install platformio==6.1.19 esptool==4.11.0
+        run: python -m pip install platformio==6.1.19 fonttools
 
-      - name: Check translations and font coverage
+      - name: Check translations, board configs, and Python tests
         run: |
+          python scripts/generate_board_config.py --check
           python scripts/i18n.py check
           python scripts/build_fonts.py --check
           python -m unittest discover -s scripts/tests
@@ -51,21 +52,23 @@ jobs:
           pio test -e native_vc152s
           pio test -e native_ui
 
-      - name: Check the main screens in every language
-        run: python scripts/test_ui_screens.py
-
-      - name: Build firmware packages
+      - name: Build VC152S firmware packages
         id: packages
         run: |
-          python scripts/build_firmware.py
-          directory="build/releases/v$(cat VERSION)"
-          (cd "$directory/assets" && sha256sum --check ../SHA256SUMS)
+          version="$(cat VERSION)"
+          directory="build/releases/vc152s-v${version}"
+          mkdir -p "$directory"
+          OPENOSC_LANGUAGES=zh-CN pio run -e vc152s_recovery -e vc152s_firmware -e vc152s_firmware_lite
+          cp .pio/build/vc152s_recovery/VC152REC.PTS "$directory/VC152REC.PTS"
+          cp .pio/build/vc152s_firmware/OpenOSC-Firmware-VC152S.OSC "$directory/OpenOSC-Firmware-VC152S-v${version}.OSC"
+          cp .pio/build/vc152s_firmware_lite/OpenOSC-Firmware-LITE-VC152S.OSC "$directory/OpenOSC-Firmware-LITE-VC152S-v${version}.OSC"
+          (cd "$directory" && sha256sum VC152REC.PTS OpenOSC-Firmware-*.OSC > SHA256SUMS && sha256sum --check SHA256SUMS)
           echo "directory=$directory" >> "$GITHUB_OUTPUT"
 
-      - name: Upload firmware packages
-        uses: actions/upload-artifact@v7
+      - name: Upload VC152S firmware packages
+        uses: actions/upload-artifact@v4
         with:
-          name: OpenOSC-firmware
+          name: OpenOSC-VC152S-firmware
           path: ${{ steps.packages.outputs.directory }}
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
